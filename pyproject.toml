@@ -1,7 +1,7 @@
 [project]
 name = "guarded-sql-mcp"
 version = "0.1.0"
-description = "An MCP server that lets AI agents query a DuckDB database without letting them break the rules."
+description = "An MCP server that puts a policy between an AI agent and a DuckDB database, and measures what still gets through."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
