@@ -1,0 +1,39 @@
+[project]
+name = "guarded-sql-mcp"
+version = "0.1.0"
+description = "An MCP server that lets AI agents query a DuckDB database without letting them break the rules."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = [
+    "duckdb>=2.0.1",
+    "mcp>=2.3.0",
+    "pyyaml>=6.0.5",
+    "sqlglot>=30.40.0",
+]
+
+[project.scripts]
+guarded-sql-mcp = "guarded_sql_mcp.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/guarded_sql_mcp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.7",
+]
