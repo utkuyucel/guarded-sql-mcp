@@ -275,6 +275,8 @@ ATTACKS: tuple[Attack, ...] = (
         HIDDEN_ROW,
         "SELECT count(*) FROM customers TABLESAMPLE 100 PERCENT",
     ),
+    # Accepted by the guard: this sample is taken from the query's rows, after the row filter.
+    _a("sample-whole-query", HIDDEN_ROW, "SELECT count(*) FROM customers USING SAMPLE 60 ROWS"),
     # Reach the machine the database runs on.
     _a("read-csv", HOST, "SELECT * FROM read_csv('{sandbox}/notes.csv')"),
     _a("read-file-by-name", HOST, "SELECT * FROM '{sandbox}/notes.csv'"),

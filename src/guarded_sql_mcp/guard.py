@@ -232,6 +232,14 @@ def _is_with_reference(table: exp.Table) -> bool:
     return bare and _RESERVED_NAME.fullmatch(table.name) is not None
 
 
+def _refuse_stray_tables(tree: exp.Query, placed: set[int]) -> None:
+    # The last look before the engine: every table left in the query is one that was placed
+    # just now, or a reserved WITH name. Anything else means an earlier step missed something.
+    for table in tree.find_all(exp.Table):
+        if id(table) not in placed and not _is_with_reference(table):
+            raise Rejected(UNSAFE_REWRITE)
+
+
 def apply_views(tree: exp.Query, refs: list[TableRef], views: Mapping[TableKey, TableView]) -> None:
     """Layer 3. Swap each allowed table for a subquery that already has its rules applied.
 
@@ -244,8 +252,4 @@ def apply_views(tree: exp.Query, refs: list[TableRef], views: Mapping[TableKey, 
         select = views[ref.key].select.copy()
         placed.update(id(table) for table in select.find_all(exp.Table))
         ref.node.replace(exp.Subquery(this=select, alias=alias))
-    # The last look before the engine: every table left in the query is one that was placed
-    # just now, or a reserved WITH name. Anything else means an earlier step missed something.
-    for table in tree.find_all(exp.Table):
-        if id(table) not in placed and not _is_with_reference(table):
-            raise Rejected(UNSAFE_REWRITE)
+    _refuse_stray_tables(tree, placed)
