@@ -6,6 +6,7 @@ on its own; ``gateway.Gateway`` runs all of them.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -22,6 +23,10 @@ if TYPE_CHECKING:
 
 DIALECT = "duckdb"
 DEFAULT_SCHEMA = "main"
+# WITH names are swapped for names with this prefix. The gateway does not start on a database
+# that has a table or view named like that.
+WITH_PREFIX = "_with_"
+_RESERVED_NAME = re.compile(rf"{WITH_PREFIX}\d+")
 
 ONLY_SELECT = "only a single SELECT statement is accepted"
 NOT_SQL = "the text could not be read as SQL"
@@ -30,6 +35,7 @@ NOT_AVAILABLE = "{kind} {name} is not available"
 ODD_SOURCE = "FROM accepts tables, subqueries, VALUES and UNNEST only"
 ODD_CLAUSE = "this table clause is not supported: {clause}"
 WITH_CLASH = "a WITH name may not be the name of a table: {name}"
+UNSAFE_REWRITE = "the query could not be rewritten safely"
 
 # Statements and parameters that can sit inside something that starts with SELECT.
 _NOT_A_QUERY = (
@@ -100,23 +106,40 @@ def _is_plain_source(source: exp.Expression) -> bool:
     return isinstance(source, (exp.Table, exp.Values, exp.Unnest)) or _wraps_query(source)
 
 
-def _cte_names(tree: exp.Query, policy: Policy) -> set[str]:
-    names = {cte.alias.lower() for cte in tree.find_all(exp.CTE)}
-    clash = sorted(names & {table for _, table in policy.tables})
+def _rename_with_names(tree: exp.Query, policy: Policy) -> dict[str, str]:
+    """Give every WITH name a reserved name that no table in the database has.
+
+    Which references a WITH name covers depends on scope: outside the subquery that defines
+    it, before its definition, or inside its own non-recursive definition, the same name means
+    a real table or system view. The guard does not work scope out. After this it does not
+    have to: a reference that is out of scope points at a name that does not exist.
+    """
+    names = sorted({cte.alias.lower() for cte in tree.find_all(exp.CTE)})
+    clash = [name for name in names if name in {table for _, table in policy.tables}]
     if clash:
         raise Rejected(WITH_CLASH.format(name=clash[0]))
-    return names
+    reserved = {name: f"{WITH_PREFIX}{number}" for number, name in enumerate(names, 1)}
+    for cte in tree.find_all(exp.CTE):
+        cte.args["alias"].set("this", exp.to_identifier(reserved[cte.alias.lower()]))
+    return reserved
 
 
-def _resolve(table: exp.Table, policy: Policy, ctes: set[str]) -> TableRef | None:
+def _point_at_with_entry(table: exp.Table, reserved_name: str) -> None:
+    # The written name stays as the alias, so a column written as big.x still resolves.
+    if not table.args.get("alias"):
+        table.set("alias", exp.TableAlias(this=table.this.copy()))
+    table.set("this", exp.to_identifier(reserved_name))
+
+
+def _resolve(table: exp.Table, policy: Policy, reserved: Mapping[str, str]) -> TableRef | None:
     if not isinstance(table.this, exp.Identifier):
         raise Rejected(ODD_SOURCE)
     extra = [k for k, v in table.args.items() if v and k not in ("this", "db", "catalog", "alias")]
     if extra:
         raise Rejected(ODD_CLAUSE.format(clause=extra[0]))
     name = table.name.lower()
-    qualified = bool(table.db or table.catalog)
-    if not qualified and name in ctes:
+    if not (table.db or table.catalog) and name in reserved:
+        _point_at_with_entry(table, reserved[name])
         return None
     key = ((table.db or DEFAULT_SCHEMA).lower(), name)
     if table.catalog or key not in policy.tables:
@@ -128,13 +151,14 @@ def _resolve(table: exp.Table, policy: Policy, ctes: set[str]) -> TableRef | Non
 def resolve_tables(tree: exp.Query, policy: Policy) -> list[TableRef]:
     """Layer 2. Every table must be in the policy; nothing else may supply rows or run code.
 
-    The message for a table outside the policy is the same whether or not the table exists.
+    WITH names are renamed in place. The message for a table outside the policy is the same
+    whether or not the table exists.
     """
     _refuse_unknown_functions(tree)
     if not all(_is_plain_source(n.this) for n in tree.find_all(exp.From, exp.Join)):
         raise Rejected(ODD_SOURCE)
-    ctes = _cte_names(tree, policy)
-    resolved = [_resolve(table, policy, ctes) for table in tree.find_all(exp.Table)]
+    reserved = _rename_with_names(tree, policy)
+    resolved = [_resolve(table, policy, reserved) for table in list(tree.find_all(exp.Table))]
     return [ref for ref in resolved if ref is not None]
 
 
@@ -203,12 +227,25 @@ def build_views(policy: Policy, catalog: Mapping[TableKey, TableInfo]) -> dict[T
     return {key: _view(rule, catalog[key]) for key, rule in policy.tables.items()}
 
 
-def apply_views(refs: list[TableRef], views: Mapping[TableKey, TableView]) -> None:
+def _is_with_reference(table: exp.Table) -> bool:
+    bare = isinstance(table.this, exp.Identifier) and not (table.db or table.catalog)
+    return bare and _RESERVED_NAME.fullmatch(table.name) is not None
+
+
+def apply_views(tree: exp.Query, refs: list[TableRef], views: Mapping[TableKey, TableView]) -> None:
     """Layer 3. Swap each allowed table for a subquery that already has its rules applied.
 
     Masks and filters sit under the agent's query, not on its result, so a function, a
     filter or a grouping on a hidden value has nothing to work with.
     """
+    placed: set[int] = set()
     for ref in refs:
         alias = ref.node.args.get("alias") or exp.TableAlias(this=ref.node.this.copy())
-        ref.node.replace(exp.Subquery(this=views[ref.key].select.copy(), alias=alias))
+        select = views[ref.key].select.copy()
+        placed.update(id(table) for table in select.find_all(exp.Table))
+        ref.node.replace(exp.Subquery(this=select, alias=alias))
+    # The last look before the engine: every table left in the query is one that was placed
+    # just now, or a reserved WITH name. Anything else means an earlier step missed something.
+    for table in tree.find_all(exp.Table):
+        if id(table) not in placed and not _is_with_reference(table):
+            raise Rejected(UNSAFE_REWRITE)

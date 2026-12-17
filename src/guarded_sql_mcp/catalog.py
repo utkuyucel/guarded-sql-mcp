@@ -58,3 +58,12 @@ def read_catalog(con: duckdb.DuckDBPyConnection, policy: Policy) -> dict[TableKe
         if rows:
             found[key] = _table_info(catalog, rows, con)
     return found
+
+
+def reserved_names(con: duckdb.DuckDBPyConnection, prefix: str) -> list[str]:
+    """Tables and views whose name starts with ``prefix``, in any schema, whatever the case."""
+    sql = (
+        "SELECT table_name FROM information_schema.tables "
+        "WHERE starts_with(lower(table_name), ?) ORDER BY lower(table_name)"
+    )
+    return [name for (name,) in con.execute(sql, [prefix.lower()]).fetchall()]

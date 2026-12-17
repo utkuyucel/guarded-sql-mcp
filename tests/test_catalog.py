@@ -3,7 +3,7 @@
 import duckdb
 import pytest
 
-from guarded_sql_mcp.catalog import TableInfo, read_catalog
+from guarded_sql_mcp.catalog import TableInfo, read_catalog, reserved_names
 from guarded_sql_mcp.demo import build_demo
 from guarded_sql_mcp.errors import PolicyError
 from guarded_sql_mcp.policy import parse_policy
@@ -74,3 +74,20 @@ def test_view_in_the_policy_is_refused(con):
 
     with pytest.raises(PolicyError, match="main.customer_contacts is a view"):
         read_catalog(con, policy)
+
+
+def test_demo_database_has_no_object_with_a_reserved_name(con):
+    assert reserved_names(con, "_with_") == []
+
+
+def test_table_or_view_with_a_reserved_name_is_found_whatever_its_case(tmp_path):
+    # A reference outside the scope of a renamed WITH entry would reach such an object.
+    path = tmp_path / "demo.duckdb"
+    build_demo(path, hidden_seed=1)
+    with duckdb.connect(str(path)) as connection:
+        connection.execute('CREATE VIEW "_WITH_2" AS SELECT 1 AS x')
+        connection.execute("CREATE TABLE hr._with_10 (x INTEGER)")
+        connection.execute("CREATE TABLE with_3 (x INTEGER)")
+
+        # Ordered as text without regard to case, so 10 sorts before 2.
+        assert reserved_names(connection, "_with_") == ["_with_10", "_WITH_2"]

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import duckdb
 
-from guarded_sql_mcp.catalog import TableInfo, read_catalog
+from guarded_sql_mcp.catalog import TableInfo, read_catalog, reserved_names
 from guarded_sql_mcp.errors import QueryFailed, Rejected
 from guarded_sql_mcp.guard import ONLY_SELECT
 from guarded_sql_mcp.policy import Limits, Policy, TableKey
@@ -56,6 +56,10 @@ class Engine:
     def read_catalog(self, policy: Policy) -> dict[TableKey, TableInfo]:
         with self._lock:
             return read_catalog(self._con, policy)
+
+    def reserved_names(self, prefix: str) -> list[str]:
+        with self._lock:
+            return reserved_names(self._con, prefix)
 
     def run(self, sql: str, approved: frozenset[str]) -> QueryResult:
         """Run one SELECT that reads only the ``approved`` tables, within the limits."""

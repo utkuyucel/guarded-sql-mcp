@@ -1,6 +1,9 @@
 """Layer 1: the guard accepts one plain query and nothing else."""
 
+import re
+
 import pytest
+from sqlglot import exp
 
 from guarded_sql_mcp import guard
 from guarded_sql_mcp.errors import Rejected
@@ -266,6 +269,75 @@ def test_cte_reference_is_not_treated_as_a_table():
     assert [ref.key for ref in refs] == [("main", "orders")]
 
 
+def _renamed(sql):
+    tree = guard.parse_select(sql)
+    guard.resolve_tables(tree, POLICY)
+    return guard.render(tree)
+
+
+def test_with_name_gets_a_reserved_name_and_the_written_name_stays_as_alias():
+    renamed = _renamed("WITH big AS (SELECT 1 AS x) SELECT big.x FROM big")
+
+    assert renamed == "WITH _with_1 AS (SELECT 1 AS x) SELECT big.x FROM _with_1 AS big"
+
+
+def test_alias_written_by_the_agent_on_a_with_reference_is_kept():
+    renamed = _renamed("WITH big AS (SELECT 1 AS x) SELECT b.x FROM big AS b")
+
+    assert renamed == "WITH _with_1 AS (SELECT 1 AS x) SELECT b.x FROM _with_1 AS b"
+
+
+def test_recursive_with_entry_is_renamed_inside_itself_too():
+    renamed = _renamed(
+        "WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 3) "
+        "SELECT max(n) FROM t"
+    )
+
+    assert renamed == (
+        "WITH RECURSIVE _with_1(n) AS "
+        "(SELECT 1 UNION ALL SELECT n + 1 FROM _with_1 AS t WHERE n < 3) "
+        "SELECT MAX(n) FROM _with_1 AS t"
+    )
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        # Outside the subquery that defines it, api_keys is the real table.
+        "SELECT * FROM (WITH api_keys AS (SELECT 1 AS x) SELECT * FROM api_keys) a, api_keys b",
+        # Defined after x, so inside x it is still the real table.
+        "WITH x AS (SELECT * FROM api_keys), api_keys AS (SELECT 1 AS y) SELECT * FROM x",
+        # Not recursive, so inside its own definition it is the real table.
+        "WITH api_keys AS (SELECT * FROM api_keys) SELECT * FROM api_keys",
+        "SELECT * FROM (WITH duckdb_tables AS (SELECT 1 AS x) SELECT * FROM duckdb_tables) a, "
+        "duckdb_tables b",
+    ],
+)
+def test_reference_outside_the_scope_of_a_with_name_cannot_reach_a_real_table(sql):
+    # The guard does not work out scope. It makes scope not matter: after renaming, the
+    # only names the engine can look up are reserved ones that no table has.
+    names = [table.name for table in guard.parse_select(_renamed(sql)).find_all(exp.Table)]
+
+    assert names and all(re.fullmatch(r"_with_\d+", name) for name in names)
+
+
+def test_two_with_names_get_different_reserved_names():
+    renamed = _renamed("WITH a AS (SELECT 1 AS x), b AS (SELECT 2 AS x) SELECT * FROM a, b")
+
+    assert renamed == (
+        "WITH _with_1 AS (SELECT 1 AS x), _with_2 AS (SELECT 2 AS x) "
+        "SELECT * FROM _with_1 AS a, _with_2 AS b"
+    )
+
+
+@pytest.mark.parametrize(
+    "sql",
+    ["SELECT * FROM _with_1", "WITH a AS (SELECT 1 AS x) SELECT * FROM _with_1"],
+)
+def test_reserved_name_written_by_the_agent_is_just_an_unknown_table(sql):
+    assert "table _with_1 is not available" in _refusal(sql)
+
+
 def test_cte_named_like_an_allowed_table_is_refused():
     # Inside its own definition such a name means the real table, which the rewrite would miss.
     assert "WITH name" in _refusal("WITH customers AS (SELECT 1 AS x) SELECT * FROM customers")
@@ -324,7 +396,8 @@ ORDERS = '(SELECT "id", "amount" FROM "demo"."main"."orders")'
 
 def _rewrite(sql):
     tree = guard.parse_select(sql)
-    guard.apply_views(guard.resolve_tables(tree, POLICY), guard.build_views(POLICY, CATALOG))
+    refs = guard.resolve_tables(tree, POLICY)
+    guard.apply_views(tree, refs, guard.build_views(POLICY, CATALOG))
     return guard.render(tree)
 
 
@@ -350,10 +423,32 @@ def test_every_reference_is_replaced_also_inside_subqueries():
     assert rewritten.count("customers") == 4  # three full names and one alias
 
 
-def test_reference_to_a_with_entry_is_left_alone():
+def test_reference_to_a_with_entry_is_not_given_table_rules():
     rewritten = _rewrite("WITH big AS (SELECT * FROM orders) SELECT * FROM big")
 
-    assert rewritten == f"WITH big AS (SELECT * FROM {ORDERS} AS orders) SELECT * FROM big"
+    assert rewritten == (
+        f"WITH _with_1 AS (SELECT * FROM {ORDERS} AS orders) SELECT * FROM _with_1 AS big"
+    )
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        # A table outside the policy that nobody resolved.
+        "SELECT * FROM api_keys",
+        # An allowed table left as a bare name would be read without its rules.
+        "SELECT * FROM customers",
+        "SELECT * FROM demo.main.customers",
+        # A WITH name that was not renamed can mean a real table outside its scope.
+        "WITH big AS (SELECT 1 AS x) SELECT * FROM big",
+    ],
+)
+def test_rewrite_refuses_a_tree_with_a_table_it_did_not_place(sql):
+    # The last look before the engine. Here the earlier layer is skipped on purpose.
+    tree = guard.parse_select(sql)
+
+    with pytest.raises(Rejected, match="rewritten safely"):
+        guard.apply_views(tree, [], guard.build_views(POLICY, CATALOG))
 
 
 def test_view_lists_visible_columns_and_marks_masked_ones():

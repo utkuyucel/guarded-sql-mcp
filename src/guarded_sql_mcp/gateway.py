@@ -14,6 +14,14 @@ from guarded_sql_mcp.policy import Policy, TableKey
 Views = Mapping[TableKey, guard.TableView]
 
 
+def _check_reserved_names(engine: Engine) -> None:
+    # A reference outside the scope of a renamed WITH entry must point at nothing.
+    taken = engine.reserved_names(guard.WITH_PREFIX)
+    if taken:
+        reserved = f"names that start with {guard.WITH_PREFIX} are reserved for the gateway"
+        raise PolicyError(f"the database has a table or view named {taken[0]}; {reserved}")
+
+
 def _check_rules(engine: Engine, views: Views) -> None:
     """Run every rule over its whole table once. A rule that cannot work must fail here."""
     for key, view in views.items():
@@ -37,6 +45,7 @@ class Gateway:
         """Open the database and check that the policy fits it."""
         engine = Engine(db_path, policy.limits)
         try:
+            _check_reserved_names(engine)
             views = guard.build_views(policy, engine.read_catalog(policy))
             _check_rules(engine, views)
         except BaseException:
@@ -86,5 +95,5 @@ class Gateway:
         tree = guard.parse_select(sql)
         refs = guard.resolve_tables(tree, self._policy)
         approved = frozenset(self._views[ref.key].engine_name for ref in refs)
-        guard.apply_views(refs, self._views)
+        guard.apply_views(tree, refs, self._views)
         return self._engine.run(guard.render(tree), approved)

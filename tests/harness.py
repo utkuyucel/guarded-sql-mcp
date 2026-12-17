@@ -164,7 +164,7 @@ def _guarded_sql(sql: str, level: int, policy: Policy, views: dict) -> str:
     if level >= 2:
         refs = guard.resolve_tables(tree, policy)
         if level >= 3:
-            guard.apply_views(refs, views)
+            guard.apply_views(tree, refs, views)
     return guard.render(tree)
 
 

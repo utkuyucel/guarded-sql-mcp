@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+import duckdb
 import pytest
 
 from guarded_sql_mcp.audit import AuditLog
@@ -170,3 +171,11 @@ def test_closed_gateway_can_be_opened_again_on_the_same_file(db, tmp_path):
         assert again.query("SELECT count(*) FROM orders").rows == ((200,),)
     finally:
         again.close()
+
+
+def test_database_with_a_reserved_name_stops_the_start(db, tmp_path):
+    with duckdb.connect(str(db)) as connection:
+        connection.execute("CREATE VIEW _with_1 AS SELECT id, email, phone FROM main.customers")
+
+    with pytest.raises(PolicyError, match="_with_1"):
+        Gateway.open(db, load_policy(DEMO_POLICY), AuditLog(tmp_path / "audit.jsonl"))

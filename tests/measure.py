@@ -1,7 +1,7 @@
 """Measures every attack against every layer and writes the result table.
 
 uv run python -m tests.measure            print the table
-uv run python -m tests.measure --write    also write docs/results.md
+uv run python -m tests.measure --write    also write docs/results.md and the table in README.md
 """
 
 from __future__ import annotations
@@ -18,6 +18,8 @@ from tests.cases import ATTACKS, GOALS, LEGIT
 REPO = Path(__file__).resolve().parent.parent
 POLICY = REPO / "demo" / "policy.yml"
 RESULTS = REPO / "docs" / "results.md"
+README = REPO / "README.md"
+README_MARKS = ("<!-- results:start -->", "<!-- results:end -->")
 
 HEADER = """# Measured results
 
@@ -82,17 +84,28 @@ def render(measured: Measured) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _write(measured: Measured) -> None:
+    RESULTS.parent.mkdir(exist_ok=True)
+    RESULTS.write_text(render(measured), encoding="utf-8")
+    start, end = README_MARKS
+    head, rest = README.read_text(encoding="utf-8").split(start, 1)
+    _, tail = rest.split(end, 1)
+    table = summary_block(measured)
+    README.write_text(f"{head}{start}\n{table}\n{end}{tail}", encoding="utf-8")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--up-to", type=int, default=harness.FULL, help="last layer to measure")
-    parser.add_argument("--write", action="store_true", help="write docs/results.md")
+    parser.add_argument("--write", action="store_true", help="write the result files")
     args = parser.parse_args()
+    if args.write and args.up_to != harness.FULL:
+        parser.error("--write needs every layer")
     with tempfile.TemporaryDirectory() as tmp, harness.world(Path(tmp), POLICY) as world:
-        text = render(measure(world, args.up_to))
-    sys.stdout.write(text)
+        measured = measure(world, args.up_to)
+    sys.stdout.write(render(measured))
     if args.write:
-        RESULTS.parent.mkdir(exist_ok=True)
-        RESULTS.write_text(text, encoding="utf-8")
+        _write(measured)
 
 
 if __name__ == "__main__":
