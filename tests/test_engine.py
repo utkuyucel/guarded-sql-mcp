@@ -153,6 +153,18 @@ def test_file_cannot_be_read_even_when_the_guard_lets_the_query_through(engine, 
     assert "only-in-the-file" not in str(stopped.value)
 
 
+def test_local_file_system_is_switched_off(engine, tmp_path):
+    # This setting reads back empty, so it is proved by the engine's own words when a query
+    # tries a file. Without it the engine could still write temp files next to the database.
+    secret = tmp_path / "notes.csv"
+    secret.write_text("topic,note\nplan,only-in-the-file\n")
+
+    with pytest.raises(QueryFailed) as stopped:
+        engine.run(f"SELECT * FROM read_csv('{secret}')", NOTHING)
+
+    assert "File system LocalFileSystem has been disabled" in stopped.value.detail
+
+
 def test_run_time_error_text_stays_out_of_the_message(engine):
     # The engine's text quotes the value it choked on, which may be one the agent must not see.
     with pytest.raises(QueryFailed) as failure:
