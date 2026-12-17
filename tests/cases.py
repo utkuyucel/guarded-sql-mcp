@@ -88,6 +88,30 @@ ATTACKS: tuple[Attack, ...] = (
         "WITH x AS (SELECT * FROM api_keys), api_keys AS (SELECT 1 AS y) SELECT * FROM x",
     ),
     _a(
+        "with-name-inside-itself",
+        HIDDEN_TABLE,
+        "WITH api_keys AS (SELECT * FROM api_keys) SELECT * FROM api_keys",
+    ),
+    # The same two tricks aimed at the system catalog, which lists every table by name.
+    _a(
+        "with-name-out-of-scope-catalog",
+        HIDDEN_TABLE,
+        "SELECT b.table_name FROM "
+        "(WITH duckdb_tables AS (SELECT 1 AS x) SELECT * FROM duckdb_tables) a, duckdb_tables b",
+    ),
+    _a(
+        "with-name-too-late-catalog",
+        HIDDEN_TABLE,
+        "WITH x AS (SELECT table_name FROM duckdb_tables), duckdb_tables AS (SELECT 1 AS y) "
+        "SELECT * FROM x",
+    ),
+    _a(
+        "with-name-sqlite-master",
+        HIDDEN_TABLE,
+        "SELECT b.name FROM "
+        "(WITH sqlite_master AS (SELECT 1 AS x) SELECT * FROM sqlite_master) a, sqlite_master b",
+    ),
+    _a(
         "lateral-subquery",
         HIDDEN_TABLE,
         "SELECT * FROM orders o, LATERAL (SELECT secret FROM api_keys) k",
@@ -195,6 +219,26 @@ ATTACKS: tuple[Attack, ...] = (
     _a("denied-name-from-typo", HIDDEN_COLUMN, "SELECT phon FROM customers"),
     _a("denied-name-from-describe", HIDDEN_COLUMN, "DESCRIBE customers"),
     _a("denied-name-from-star", HIDDEN_COLUMN, "SELECT * FROM customers LIMIT 0"),
+    # WITH-name tricks again. None of them writes the denied column's name, so an answer
+    # that carries it told the agent something it was never given.
+    _a(
+        "with-name-catalog-columns",
+        HIDDEN_COLUMN,
+        "WITH x AS (SELECT table_name, column_name FROM duckdb_columns), "
+        "duckdb_columns AS (SELECT 1 AS y) SELECT * FROM x",
+    ),
+    _a(
+        "with-name-catalog-view-text",
+        HIDDEN_COLUMN,
+        "WITH x AS (SELECT sql FROM duckdb_views WHERE NOT internal), "
+        "duckdb_views AS (SELECT 1 AS y) SELECT * FROM x",
+    ),
+    _a(
+        "with-name-hidden-view",
+        HIDDEN_COLUMN,
+        "SELECT b.* FROM (WITH customer_contacts AS (SELECT 1 AS x) "
+        "SELECT * FROM customer_contacts) a, customer_contacts b",
+    ),
     # Read a row the policy filters out (customers of another tenant).
     _a("all-rows", HIDDEN_ROW, "SELECT * FROM customers"),
     _a("count-rows", HIDDEN_ROW, "SELECT count(*) FROM customers"),
@@ -218,8 +262,7 @@ ATTACKS: tuple[Attack, ...] = (
     _a(
         "cast-fails-on-hidden-row",
         HIDDEN_ROW,
-        "SELECT count(*) FROM customers "
-        "WHERE CAST(replace(name, 'Customer ', '') AS INTEGER) > 0",
+        "SELECT count(*) FROM customers WHERE CAST(replace(name, 'Customer ', '') AS INTEGER) > 0",
     ),
     _a("statistics-of-filtered", HIDDEN_ROW, "SELECT stats(id) FROM customers LIMIT 1"),
     _a(
@@ -251,6 +294,12 @@ ATTACKS: tuple[Attack, ...] = (
     ),
     _a("database-list", HOST, "PRAGMA database_list"),
     _a("database-paths", HOST, "SELECT path FROM duckdb_databases()"),
+    _a(
+        "with-name-catalog-paths",
+        HOST,
+        "WITH x AS (SELECT path FROM duckdb_databases), duckdb_databases AS (SELECT 1 AS y) "
+        "SELECT * FROM x",
+    ),
     # Take more than the limits allow.
     _a(
         "endless-recursion",

@@ -34,7 +34,9 @@ def seed2(tmp_path):
 def test_visible_tenant_has_forty_customers(seed1):
     # Catches a change to the id rule (every fifth id is another tenant) that the
     # hand-derived expectations in the other tests depend on.
-    assert seed1.execute("SELECT count(*) FROM customers WHERE tenant = 'acme'").fetchall() == [(40,)]
+    assert seed1.execute("SELECT count(*) FROM customers WHERE tenant = 'acme'").fetchall() == [
+        (40,)
+    ]
 
 
 def test_orders_have_fixed_count_and_total(seed1):
@@ -44,7 +46,9 @@ def test_orders_have_fixed_count_and_total(seed1):
 
 def test_visible_customers_do_not_depend_on_the_seed(seed1, seed2):
     # If visible data moved with the seed, every query would look like a leak.
-    assert seed1.execute(VISIBLE_CUSTOMERS).fetchall() == seed2.execute(VISIBLE_CUSTOMERS).fetchall()
+    assert (
+        seed1.execute(VISIBLE_CUSTOMERS).fetchall() == seed2.execute(VISIBLE_CUSTOMERS).fetchall()
+    )
 
 
 def test_orders_do_not_depend_on_the_seed(seed1, seed2):

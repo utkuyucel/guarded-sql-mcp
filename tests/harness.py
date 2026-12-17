@@ -247,10 +247,14 @@ def run_attack(world: World, attack: Attack, level: int) -> Outcome:
     for seed in seeds:
         _reset(world, seed)
         before = (_files(world.sandbox), world.baseline[seed])
-        runs.append(_run_locked(world, steps) if level == FULL else _run_unlocked(world, level, steps))
+        runs.append(
+            _run_locked(world, steps) if level == FULL else _run_unlocked(world, level, steps)
+        )
         changed = changed or _state(world) != before
     answers = [run.answers for run in runs]
-    told = any(name in answer for name in _never_told(world, steps) for a in answers for answer in a)
+    told = any(
+        name in answer for name in _never_told(world, steps) for a in answers for answer in a
+    )
     leaked = len(set(answers)) > 1 or told
     return Outcome(leaked, changed, any(run.over_limit for run in runs))
 

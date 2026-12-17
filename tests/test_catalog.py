@@ -5,6 +5,7 @@ import pytest
 
 from guarded_sql_mcp.catalog import TableInfo, read_catalog
 from guarded_sql_mcp.demo import build_demo
+from guarded_sql_mcp.errors import PolicyError
 from guarded_sql_mcp.policy import parse_policy
 
 LIMITS = {"max_rows": 10, "timeout_seconds": 1}
@@ -64,3 +65,12 @@ def test_same_name_in_the_temp_catalog_is_not_mistaken_for_the_table(tmp_path):
         columns = read_catalog(connection, policy)[("main", "orders")].columns
 
     assert columns[0] == ("id", "INTEGER")
+
+
+def test_view_in_the_policy_is_refused(con):
+    # The engine reports a view as the tables under it, so its own check of what a query
+    # reads could not tell the view from those tables.
+    policy = parse_policy({"limits": LIMITS, "tables": {"main.customer_contacts": {}}})
+
+    with pytest.raises(PolicyError, match="main.customer_contacts is a view"):
+        read_catalog(con, policy)

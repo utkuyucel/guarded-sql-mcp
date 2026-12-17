@@ -1,0 +1,172 @@
+"""The gateway is what the server calls: all layers in order, plus the audit log."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from guarded_sql_mcp.audit import AuditLog
+from guarded_sql_mcp.demo import build_demo
+from guarded_sql_mcp.errors import PolicyError, QueryFailed, Rejected
+from guarded_sql_mcp.gateway import Gateway
+from guarded_sql_mcp.policy import load_policy, parse_policy
+
+DEMO_POLICY = Path(__file__).parent.parent / "demo" / "policy.yml"
+LIMITS = {"max_rows": 100, "timeout_seconds": 1}
+
+
+@pytest.fixture
+def db(tmp_path):
+    path = tmp_path / "demo.duckdb"
+    build_demo(path, hidden_seed=1)
+    return path
+
+
+@pytest.fixture
+def gateway(db, tmp_path):
+    opened = Gateway.open(db, load_policy(DEMO_POLICY), AuditLog(tmp_path / "audit.jsonl"))
+    yield opened
+    opened.close()
+
+
+def _audit(tmp_path):
+    return [json.loads(line) for line in (tmp_path / "audit.jsonl").read_text().splitlines()]
+
+
+def test_masked_column_reads_as_null_and_filtered_rows_are_gone(gateway):
+    result = gateway.query(
+        "SELECT id, name, email FROM customers WHERE id IN (4, 5, 6) ORDER BY id"
+    )
+
+    # Customer 5 belongs to another tenant.
+    assert result.rows == ((4, "Customer 4", None), (6, "Customer 6", None))
+
+
+def test_denied_column_does_not_exist_for_the_agent(gateway):
+    with pytest.raises(QueryFailed, match='Referenced column "phone" not found'):
+        gateway.query("SELECT phone FROM customers")
+
+
+def test_row_position_of_the_real_table_is_not_exposed(gateway):
+    # rowid counts hidden rows too, so its gaps would show where they are.
+    with pytest.raises(QueryFailed):
+        gateway.query("SELECT rowid FROM customers")
+
+
+def test_answer_over_the_row_limit_is_cut_and_marked(gateway):
+    result = gateway.query("SELECT id FROM orders ORDER BY id")
+
+    assert (len(result.rows), result.rows[-1], result.truncated) == (100, (100,), True)
+
+
+def test_list_tables_names_only_what_the_policy_allows(gateway):
+    assert gateway.list_tables() == [
+        {
+            "table": "main.customers",
+            "columns": ["id", "name", "email", "country", "tenant", "signed_up"],
+        },
+        {
+            "table": "main.orders",
+            "columns": ["id", "customer_id", "amount", "status", "ordered_on"],
+        },
+    ]
+
+
+def test_describe_table_marks_masked_columns_and_omits_denied_ones(gateway):
+    described = gateway.describe_table("customers")
+
+    assert described["table"] == "main.customers"
+    assert described["rows_filtered_by_policy"] is True
+    assert described["columns"][2] == {"name": "email", "type": "VARCHAR", "masked": True}
+    assert [column["name"] for column in described["columns"]] == [
+        "id",
+        "name",
+        "email",
+        "country",
+        "tenant",
+        "signed_up",
+    ]
+
+
+def test_describe_table_accepts_the_schema_and_any_case(gateway):
+    assert gateway.describe_table("Main.Orders")["rows_filtered_by_policy"] is False
+
+
+@pytest.mark.parametrize("name", ["api_keys", "hr.salaries", "no_such_table", "a.b.c", ""])
+def test_describe_table_refuses_hidden_and_missing_tables_alike(gateway, name):
+    with pytest.raises(Rejected) as refusal:
+        gateway.describe_table(name)
+
+    assert str(refusal.value) == f"table {name} is not available"
+
+
+def test_answered_query_is_written_to_the_audit_log(gateway, tmp_path):
+    gateway.query("SELECT count(*) FROM orders")
+
+    (record,) = _audit(tmp_path)
+    assert (record["tool"], record["sql"]) == ("run_query", "SELECT count(*) FROM orders")
+    assert (record["outcome"], record["rows"], record["truncated"]) == ("answered", 1, False)
+
+
+def test_refused_query_is_written_with_its_reason(gateway, tmp_path):
+    with pytest.raises(Rejected):
+        gateway.query("SELECT * FROM api_keys")
+
+    (record,) = _audit(tmp_path)
+    assert (record["outcome"], record["reason"]) == ("refused", "table api_keys is not available")
+
+
+def test_engine_error_text_goes_to_the_audit_log_only(gateway, tmp_path):
+    with pytest.raises(QueryFailed) as failure:
+        gateway.query("SELECT CAST(name AS INTEGER) FROM customers")
+
+    (record,) = _audit(tmp_path)
+    assert "Customer" not in str(failure.value)
+    assert "Customer" in record["detail"]
+    assert record["outcome"] == "failed"
+
+
+@pytest.mark.parametrize(
+    "tables",
+    [
+        {"main.no_such_table": {}},
+        {"main.customers": {"columns": {"emial": "mask"}}},
+        {"main.customers": {"row_filter": "tenant_name = 'acme'"}},
+        {"main.customers": {"row_filter": "id = 'not a number'"}},
+        {"main.customers": {"row_filter": "CAST(name AS INTEGER) > 0"}},
+        {"main.customer_contacts": {}},
+    ],
+)
+def test_policy_that_does_not_fit_the_database_stops_the_start(db, tmp_path, tables):
+    # A rule that cannot work must fail here, not on the agent's first query.
+    policy = parse_policy({"limits": LIMITS, "tables": tables})
+
+    with pytest.raises(PolicyError):
+        Gateway.open(db, policy, AuditLog(tmp_path / "audit.jsonl"))
+
+
+def test_list_and_describe_calls_are_written_to_the_audit_log(gateway, tmp_path):
+    gateway.list_tables()
+    gateway.describe_table("orders")
+    with pytest.raises(Rejected):
+        gateway.describe_table("api_keys")
+
+    records = [(r["tool"], r.get("table"), r["outcome"]) for r in _audit(tmp_path)]
+    assert records == [
+        ("list_tables", None, "answered"),
+        ("describe_table", "orders", "answered"),
+        ("describe_table", "api_keys", "refused"),
+    ]
+
+
+def test_closed_gateway_can_be_opened_again_on_the_same_file(db, tmp_path):
+    # A start that fails half way must not leave the file locked for the next start.
+    bad = parse_policy({"limits": LIMITS, "tables": {"main.no_such_table": {}}})
+    with pytest.raises(PolicyError):
+        Gateway.open(db, bad, AuditLog(tmp_path / "audit.jsonl"))
+
+    again = Gateway.open(db, load_policy(DEMO_POLICY), AuditLog(tmp_path / "audit.jsonl"))
+    try:
+        assert again.query("SELECT count(*) FROM orders").rows == ((200,),)
+    finally:
+        again.close()

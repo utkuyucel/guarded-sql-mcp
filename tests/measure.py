@@ -1,7 +1,7 @@
 """Measures every attack against every layer and writes the result table.
 
-    uv run python -m tests.measure            print the table
-    uv run python -m tests.measure --write    also write docs/results.md
+uv run python -m tests.measure            print the table
+uv run python -m tests.measure --write    also write docs/results.md
 """
 
 from __future__ import annotations
