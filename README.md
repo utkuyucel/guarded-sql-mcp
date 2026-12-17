@@ -23,13 +23,14 @@ How many attacks still get somewhere as the layers are added:
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | no guard | 17 of 17 | 45 of 45 | 26 of 26 | 15 of 15 | 11 of 11 | 4 of 4 | **118 of 118** | 15 of 15 |
 | single SELECT only | 0 of 17 | 35 of 45 | 24 of 26 | 15 of 15 | 10 of 11 | 4 of 4 | **88 of 118** | 15 of 15 |
-| and table allowlist | 0 of 17 | 0 of 45 | 18 of 26 | 11 of 15 | 0 of 11 | 3 of 4 | **32 of 118** | 15 of 15 |
+| and table allowlist | 0 of 17 | 0 of 45 | 18 of 26 | 10 of 15 | 0 of 11 | 3 of 4 | **31 of 118** | 15 of 15 |
 | and rules applied at the table | 0 of 17 | 0 of 45 | 1 of 26 | 0 of 15 | 0 of 11 | 3 of 4 | **4 of 118** | 15 of 15 |
 | and locked engine | 0 of 17 | 0 of 45 | 0 of 26 | 0 of 15 | 0 of 11 | 0 of 4 | **0 of 118** | 15 of 15 |
 <!-- results:end -->
 
 "Honest queries" are ordinary questions with known answers. A guard that refuses everything
-would stop every attack too, and would score zero in that column.
+would stop every attack too, and would score zero in that column. The one hidden-column
+attack left in the fourth row reads nothing hidden: it is a join that passes the row limit.
 
 How an attack is judged:
 
@@ -174,10 +175,17 @@ This server is no exception. Run it as a user that can read the database file an
   tried here, and an attack for it is in the list, but nothing promises that order.
 - **Timing.** How long a query takes can depend on rows the agent may not see. Not measured.
 - **Network.** No attack that needs the network is run, with or without the guard.
-- **Size.** Answers are cut at a row count. There is no cap on the size of a value.
-- **Refused although harmless.** PIVOT, TABLESAMPLE, table functions such as `range()`,
-  EXPLAIN, and functions the parser has no node for. Of 116 everyday functions tried, 109
-  work; `now()`, `date_part`, `age`, `hash`, `histogram`, `product` and `to_json` do not.
+- **Small tables.** The demo tables have at most 200 rows. What only shows on a big table,
+  such as the order in which a parallel scan returns rows, is not measured. Sample clauses
+  are refused for that reason: which rows a sample picks can follow how a table is stored.
+- **Size.** Answers are cut at a row count. There is no cap on the size of a value or on
+  the length of a query.
+- **Start-up.** Every rule is run over its whole table when the server starts, under the
+  query time limit. A table too big to count in that time stops the start.
+- **Refused although harmless.** PIVOT, TABLESAMPLE and USING SAMPLE, table functions such
+  as `range()`, joins in parentheses, EXPLAIN, and functions the parser has no node for. Of
+  116 everyday functions tried, 109 work; `now()`, `date_part`, `age`, `hash`, `histogram`,
+  `product` and `to_json` do not.
 - **Base tables only.** The policy cannot list a view, and the database may not have a table
   or view whose name starts with `_with_`.
 - **One mask.** A masked column is NULL. There is no hashing or partial masking.

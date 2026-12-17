@@ -69,6 +69,9 @@ What this layer leaves open: a SELECT can read any table and any file.
   every table function, which is how DuckDB reads files (`read_csv`), other databases and
   its own internals.
 - **Functions.** A function the parser has no node for is refused. See the first finding.
+- **Samples.** A sample clause is refused on a table, on a subquery and on the whole query.
+  Which rows a sample picks can follow how a table is stored, hidden rows included, and the
+  demo tables are too small to measure that.
 - **WITH names.** Each one is renamed to a reserved name. See the second finding.
 
 What this layer leaves open: an allowed table still shows every column and every row.
@@ -186,8 +189,9 @@ on the first real query is a policy nobody tested.
   view as the tables under it, and the exact comparison in layer 4 would no longer hold.
 - Every masked or denied column exists, and at least one column is left to show.
 - A row filter is one condition, with no subquery.
-- Every rule is run over its whole table once. A filter that parses but cannot run, such as
-  one that compares a number with text, fails here and not in front of the agent.
+- Every rule is run over its whole table once, under the query time limit. A filter that
+  parses but cannot run, such as one that compares a number with text, fails here and not
+  in front of the agent. So does a table too big to count within the limit.
 - No table or view has a name that starts with `_with_`.
 
 ## What the decisions cost
@@ -195,7 +199,8 @@ on the first real query is a policy nobody tested.
 | Decision | What the agent or the operator loses |
 |---|---|
 | Unknown functions are refused | Of 116 everyday functions tried once on DuckDB 2.0.1, seven: `now()`, `date_part`, `age`, `hash`, `histogram`, `product`, `to_json` |
-| FROM takes four kinds of source | `range()` and `generate_series()` as tables, PIVOT, TABLESAMPLE |
+| FROM takes four kinds of source | `range()` and `generate_series()` as tables, joins in parentheses, PIVOT |
+| Sample clauses are refused | `TABLESAMPLE` and `USING SAMPLE` |
 | No views in the policy | The operator lists base tables and writes the rule in the policy |
 | A WITH name may not be a policy table's name | The agent picks another name |
 | Run-time error text is hidden | Less help when a cast or a division fails |

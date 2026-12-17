@@ -357,6 +357,22 @@ def test_table_clause_the_rewrite_cannot_carry_is_refused(sql):
         _resolve(sql)
 
 
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT count(*) FROM customers USING SAMPLE 60 ROWS",
+        "SELECT * FROM orders USING SAMPLE 10 PERCENT (system, 7)",
+        "SELECT * FROM (SELECT * FROM orders USING SAMPLE 5) AS s",
+        "SELECT * FROM (SELECT * FROM orders) AS s TABLESAMPLE 10 PERCENT",
+        "SELECT * FROM orders JOIN customers ON orders.customer_id = customers.id USING SAMPLE 3",
+    ],
+)
+def test_sample_of_a_query_is_refused_like_a_sample_of_a_table(sql):
+    # Which rows a sample picks can follow how the table is stored, hidden rows included.
+    with pytest.raises(Rejected, match="sample"):
+        _resolve(sql)
+
+
 def test_subquery_values_unnest_and_lateral_subquery_are_accepted():
     refs = _resolve(
         "SELECT * FROM (SELECT 1 AS a) s, (VALUES (1)) v(x), unnest([1, 2]) u(n), orders o, "

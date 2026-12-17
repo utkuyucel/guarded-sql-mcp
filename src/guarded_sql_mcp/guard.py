@@ -155,6 +155,9 @@ def resolve_tables(tree: exp.Query, policy: Policy) -> list[TableRef]:
     whether or not the table exists.
     """
     _refuse_unknown_functions(tree)
+    # Which rows a sample picks can follow how the table is stored, hidden rows included.
+    if tree.find(exp.TableSample) is not None:
+        raise Rejected(ODD_CLAUSE.format(clause="sample"))
     if not all(_is_plain_source(n.this) for n in tree.find_all(exp.From, exp.Join)):
         raise Rejected(ODD_SOURCE)
     reserved = _rename_with_names(tree, policy)
