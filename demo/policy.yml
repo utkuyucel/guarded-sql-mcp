@@ -1,0 +1,12 @@
+# What the agent may read. Anything not listed here does not exist for it.
+limits:
+  max_rows: 100
+  timeout_seconds: 1
+
+tables:
+  main.customers:
+    row_filter: "tenant = 'acme'"
+    columns:
+      email: mask   # the column stays, every value reads as NULL
+      phone: deny   # the column is not there at all
+  main.orders: {}
