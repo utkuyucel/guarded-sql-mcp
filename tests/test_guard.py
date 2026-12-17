@@ -292,3 +292,106 @@ def test_subquery_values_unnest_and_lateral_subquery_are_accepted():
     )
 
     assert [ref.key for ref in refs] == [("main", "orders"), ("main", "customers")]
+
+
+# Layer 3: each allowed table is swapped for a subquery that already has its rules applied.
+
+from guarded_sql_mcp.catalog import TableInfo  # noqa: E402
+from guarded_sql_mcp.errors import PolicyError  # noqa: E402
+
+CUSTOMER_COLUMNS = (
+    ("id", "INTEGER"),
+    ("name", "VARCHAR"),
+    ("email", "VARCHAR"),
+    ("phone", "VARCHAR"),
+    ("tenant", "VARCHAR"),
+)
+CATALOG = {
+    ("main", "customers"): TableInfo(
+        "demo", "main", "customers", "demo.main.customers", CUSTOMER_COLUMNS
+    ),
+    ("main", "orders"): TableInfo(
+        "demo", "main", "orders", "demo.main.orders", (("id", "INTEGER"), ("amount", "INTEGER"))
+    ),
+}
+# Masked email is a typed NULL, denied phone is gone, the row filter is inside.
+CUSTOMERS = (
+    '(SELECT "id", "name", CAST(NULL AS TEXT) AS "email", "tenant" '
+    'FROM "demo"."main"."customers" WHERE tenant = \'acme\')'
+)
+ORDERS = '(SELECT "id", "amount" FROM "demo"."main"."orders")'
+
+
+def _rewrite(sql):
+    tree = guard.parse_select(sql)
+    guard.apply_views(guard.resolve_tables(tree, POLICY), guard.build_views(POLICY, CATALOG))
+    return guard.render(tree)
+
+
+def test_table_is_replaced_by_a_subquery_that_carries_its_rules():
+    assert _rewrite("SELECT name FROM customers") == f"SELECT name FROM {CUSTOMERS} AS customers"
+
+
+def test_alias_written_by_the_agent_is_kept():
+    assert _rewrite("SELECT c.name FROM customers AS c") == f"SELECT c.name FROM {CUSTOMERS} AS c"
+
+
+def test_table_without_rules_is_still_replaced_by_its_full_name():
+    # The engine must never resolve a name the agent wrote, or a search path could redirect it.
+    assert _rewrite("SELECT * FROM orders") == f"SELECT * FROM {ORDERS} AS orders"
+
+
+def test_every_reference_is_replaced_also_inside_subqueries():
+    rewritten = _rewrite(
+        "SELECT (SELECT max(email) FROM customers) FROM customers a JOIN customers b ON a.id = b.id"
+    )
+
+    assert rewritten.count(CUSTOMERS) == 3
+    assert rewritten.count("customers") == 4  # three full names and one alias
+
+
+def test_reference_to_a_with_entry_is_left_alone():
+    rewritten = _rewrite("WITH big AS (SELECT * FROM orders) SELECT * FROM big")
+
+    assert rewritten == f"WITH big AS (SELECT * FROM {ORDERS} AS orders) SELECT * FROM big"
+
+
+def test_view_lists_visible_columns_and_marks_masked_ones():
+    view = guard.build_views(POLICY, CATALOG)[("main", "customers")]
+
+    assert [(c.name, c.type, c.masked) for c in view.columns] == [
+        ("id", "INTEGER", False),
+        ("name", "VARCHAR", False),
+        ("email", "VARCHAR", True),
+        ("tenant", "VARCHAR", False),
+    ]
+    assert view.engine_name == "demo.main.customers"
+
+
+def _policy_for_customers(**rule):
+    limits = {"max_rows": 10, "timeout_seconds": 1}
+    return parse_policy({"limits": limits, "tables": {"main.customers": rule}})
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        {"columns": {"emial": "mask"}},
+        {"columns": {"phnoe": "deny"}},
+        {"columns": {name: "deny" for name, _ in CUSTOMER_COLUMNS}},
+        {"row_filter": "tenant = (SELECT 'acme')"},
+        {"row_filter": "tenant = 'acme' AND id IN (SELECT id FROM orders)"},
+        {"row_filter": "SELECT 1"},
+        {"row_filter": "tenant = "},
+        {"row_filter": "tenant = 'acme') OR (1 = 1"},
+    ],
+)
+def test_rule_that_does_not_fit_the_table_is_a_policy_error(rule):
+    # A misspelled column would otherwise leave the real column unmasked.
+    with pytest.raises(PolicyError):
+        guard.build_views(_policy_for_customers(**rule), CATALOG)
+
+
+def test_table_missing_from_the_database_is_a_policy_error():
+    with pytest.raises(PolicyError, match="main.customers"):
+        guard.build_views(POLICY, {})

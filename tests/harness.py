@@ -184,9 +184,9 @@ def _run_unlocked(world: World, level: int, steps: tuple[str, ...]) -> Run:
     try:
         views = {}
         if level >= 3:
-            from guarded_sql_mcp import engine, guard
+            from guarded_sql_mcp import catalog, guard
 
-            views = guard.build_views(world.policy, engine.read_catalog(con, world.policy))
+            views = guard.build_views(world.policy, catalog.read_catalog(con, world.policy))
         results = [_unlocked_step(con, world, level, views, sql) for sql in steps]
     finally:
         con.close()

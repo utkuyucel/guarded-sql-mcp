@@ -6,14 +6,19 @@ on its own; ``gateway.Gateway`` runs all of them.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import sqlglot
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
-from guarded_sql_mcp.errors import Rejected
-from guarded_sql_mcp.policy import Policy, TableKey
+from guarded_sql_mcp.errors import PolicyError, Rejected
+from guarded_sql_mcp.policy import Policy, TableKey, TableRule
+
+if TYPE_CHECKING:
+    from guarded_sql_mcp.catalog import TableInfo
 
 DIALECT = "duckdb"
 DEFAULT_SCHEMA = "main"
@@ -131,3 +136,79 @@ def resolve_tables(tree: exp.Query, policy: Policy) -> list[TableRef]:
     ctes = _cte_names(tree, policy)
     resolved = [_resolve(table, policy, ctes) for table in tree.find_all(exp.Table)]
     return [ref for ref in resolved if ref is not None]
+
+
+@dataclass(frozen=True)
+class Column:
+    name: str
+    type: str
+    masked: bool
+
+
+@dataclass(frozen=True)
+class TableView:
+    """One allowed table as the agent gets to see it."""
+
+    key: TableKey
+    engine_name: str
+    columns: tuple[Column, ...]
+    select: exp.Select
+
+
+def _projection(column: Column) -> exp.Expression:
+    name = exp.to_identifier(column.name, quoted=True)
+    if not column.masked:
+        return exp.column(name)
+    # A fixed NULL, not a hash: nothing about the hidden value can be worked out from it.
+    masked = exp.cast(exp.null(), exp.DataType.build(column.type, dialect=DIALECT))
+    return exp.alias_(masked, name)
+
+
+def _row_filter(rule: TableRule) -> exp.Expression | None:
+    if rule.row_filter is None:
+        return None
+    where = f"row_filter of {rule.schema}.{rule.name}"
+    try:
+        condition = sqlglot.parse_one(rule.row_filter, dialect=DIALECT)
+    except SqlglotError as error:
+        raise PolicyError(f"{where} is not valid SQL") from error
+    if condition.find(exp.Query) is not None:
+        raise PolicyError(f"{where} must be a condition on the table's own columns")
+    return condition
+
+
+def _view(rule: TableRule, info: TableInfo) -> TableView:
+    table_name = f"{rule.schema}.{rule.name}"
+    present = {name.lower() for name, _ in info.columns}
+    unknown = sorted((rule.masked | rule.denied) - present)
+    if unknown:
+        raise PolicyError(f"{table_name} has no column {unknown[0]}")
+    shown = [(name, type_) for name, type_ in info.columns if name.lower() not in rule.denied]
+    if not shown:
+        raise PolicyError(f"{table_name} has no column left to show")
+    columns = tuple(Column(name, type_, name.lower() in rule.masked) for name, type_ in shown)
+    table = exp.table_(info.name, db=info.schema, catalog=info.catalog, quoted=True)
+    select = exp.select(*map(_projection, columns)).from_(table)
+    condition = _row_filter(rule)
+    if condition is not None:
+        select = select.where(condition)
+    return TableView(rule.key, info.engine_name, columns, select)
+
+
+def build_views(policy: Policy, catalog: Mapping[TableKey, TableInfo]) -> dict[TableKey, TableView]:
+    """Work out, once, how each policy table is shown. Fails if the policy does not fit."""
+    missing = sorted(key for key in policy.tables if key not in catalog)
+    if missing:
+        raise PolicyError(f"{'.'.join(missing[0])} is in the policy but not in the database")
+    return {key: _view(rule, catalog[key]) for key, rule in policy.tables.items()}
+
+
+def apply_views(refs: list[TableRef], views: Mapping[TableKey, TableView]) -> None:
+    """Layer 3. Swap each allowed table for a subquery that already has its rules applied.
+
+    Masks and filters sit under the agent's query, not on its result, so a function, a
+    filter or a grouping on a hidden value has nothing to work with.
+    """
+    for ref in refs:
+        alias = ref.node.args.get("alias") or exp.TableAlias(this=ref.node.this.copy())
+        ref.node.replace(exp.Subquery(this=views[ref.key].select.copy(), alias=alias))
