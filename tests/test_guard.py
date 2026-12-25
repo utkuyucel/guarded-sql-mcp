@@ -513,7 +513,7 @@ CATALOG = {
 }
 # Masked email is a typed NULL, denied phone is gone, the row filter is inside.
 CUSTOMERS = (
-    '(SELECT "id", "name", CAST(NULL AS TEXT) AS "email", "tenant" '
+    '(SELECT "id", "name", CAST(NULL AS VARCHAR) AS "email", "tenant" '
     'FROM "demo"."main"."customers" WHERE (tenant = \'acme\'))'
 )
 ORDERS = '(SELECT "id", "amount" FROM "demo"."main"."orders")'
@@ -599,6 +599,16 @@ def test_column_that_reads_a_table_gets_the_agents_text_as_its_name():
         f'SELECT (SELECT MAX("id") FROM {ORDERS} AS "orders") AS "(SELECT MAX(""id"") FROM '
         f'""orders"")", 1 + 1, COUNT(*) FROM {ORDERS} AS "orders"'
     )
+
+
+def test_mask_keeps_the_type_in_the_databases_own_words():
+    # The parser does not know this type.
+    table = TableInfo("demo", "main", "customers", (("email", "TIMESTAMPTZ_NS"),))
+    policy = _policy_for_customers(columns={"email": "mask"})
+
+    view = guard.build_views(policy, {("main", "customers"): table})[("main", "customers")]
+
+    assert view.sql.startswith('SELECT CAST(NULL AS TIMESTAMPTZ_NS) AS "email" FROM')
 
 
 def _policy_for_customers(**rule):

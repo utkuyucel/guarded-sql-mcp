@@ -142,6 +142,16 @@ def test_engine_error_text_goes_to_the_audit_log_only(gateway, tmp_path):
     assert record["outcome"] == "failed"
 
 
+def test_error_nobody_planned_for_is_written_down_too(gateway, tmp_path):
+    # Python has no value for this interval, so the client library fails and not the engine.
+    with pytest.raises(QueryFailed) as failure:
+        gateway.query("SELECT INTERVAL 3000000 YEARS")
+
+    (record,) = _audit(tmp_path)
+    assert str(failure.value) == record["reason"] == "the query failed (OverflowError)"
+    assert (record["outcome"], "1080000000" in record["detail"]) == ("failed", True)
+
+
 @pytest.mark.parametrize(
     "tables",
     [

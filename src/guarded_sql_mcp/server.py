@@ -9,16 +9,16 @@ import argparse
 import json
 import logging
 import math
+import os
 import sys
 from pathlib import Path
 
-import duckdb
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from guarded_sql_mcp.audit import AuditLog
-from guarded_sql_mcp.errors import PolicyError, QueryFailed, Rejected
+from guarded_sql_mcp.errors import QueryFailed, Rejected
 from guarded_sql_mcp.gateway import Gateway
 from guarded_sql_mcp.policy import load_policy
 
@@ -86,8 +86,9 @@ def build_server(gateway: Gateway) -> MCPServer:
         """Run one SELECT statement (DuckDB SQL) on the tables from list_tables.
 
         Returns columns, rows and truncated. If truncated is true the answer was cut at the
-        row limit: aggregate, filter or add LIMIT. Writes, more than one statement, tables
-        that are not listed, file access and functions the gateway does not know are refused.
+        row limit: aggregate, filter or add LIMIT. Name a column as orders.id or by an alias, not
+        as main.orders.id. Writes, more than one statement, tables that are not listed, file
+        access and functions the gateway does not know are refused.
         """
         return _reply(_run_query, gateway, sql)
 
@@ -105,8 +106,8 @@ def _arguments() -> argparse.Namespace:
         help="one JSON line per request is appended here (default: audit.jsonl)",
     )
     args = parser.parse_args()
-    if not args.db.is_file():
-        # Without this the operator gets a DuckDB traceback instead of one line.
+    # Not args.db.is_file(), which raises on a folder that may not be entered.
+    if not os.path.isfile(args.db):
         parser.error(f"no database file at {args.db}")
     return args
 
@@ -116,9 +117,10 @@ def main() -> None:
     logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(levelname)s %(message)s")
     try:
         gateway = Gateway.open(args.db, load_policy(args.policy), AuditLog(args.audit_log))
-    except (PolicyError, duckdb.Error, OSError) as error:
+    except Exception as error:
+        # Whatever it is, the operator gets one line.
         first_line, _, _ = str(error).partition("\n")
-        sys.exit(f"guarded-sql-mcp: {first_line}")
+        sys.exit(f"guarded-sql-mcp: {first_line or type(error).__name__}")
     try:
         build_server(gateway).run()
     finally:

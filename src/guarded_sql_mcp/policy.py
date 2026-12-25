@@ -152,9 +152,11 @@ def load_policy(path: Path) -> Policy:
     try:
         with path.open(encoding="utf-8") as handle:
             raw = yaml.load(handle, _Loader)
+    except PolicyError:
+        raise
     except (OSError, UnicodeDecodeError) as error:
         raise PolicyError(f"the policy file could not be read: {error}") from error
-    except yaml.YAMLError as error:
+    except (yaml.YAMLError, ValueError, RecursionError) as error:
         reason = " ".join(str(error).split())
         raise PolicyError(f"the policy file is not valid YAML: {reason}") from error
     return parse_policy(raw)

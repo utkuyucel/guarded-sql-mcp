@@ -98,7 +98,7 @@ def test_name_that_yaml_does_not_read_as_text_is_an_error(tmp_path, name):
     path = tmp_path / "policy.yml"
     path.write_text(RULES + f"  main.customers:\n    columns:\n      {name}: mask\n")
 
-    with pytest.raises(PolicyError, match=f"put {name} on line 5 of the policy in quotes"):
+    with pytest.raises(PolicyError, match=f"^put {name} on line 5 of the policy in quotes"):
         load_policy(path)
 
 
@@ -125,8 +125,10 @@ def test_policy_file_that_cannot_be_used_is_a_policy_error(tmp_path):
     broken, not_text = tmp_path / "broken.yml", tmp_path / "not_text.yml"
     broken.write_text("limits: [\n")
     not_text.write_bytes(b"\xff\xfe\x00")
+    no_such_day = tmp_path / "no_such_day.yml"
+    no_such_day.write_text("limits: 2026-02-30\n")
 
-    for path in (tmp_path / "missing.yml", tmp_path, broken, not_text):
+    for path in (tmp_path / "missing.yml", tmp_path, broken, not_text, no_such_day):
         with pytest.raises(PolicyError) as error:
             load_policy(path)
         assert "\n" not in str(error.value)

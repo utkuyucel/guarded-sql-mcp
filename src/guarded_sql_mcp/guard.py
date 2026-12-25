@@ -248,9 +248,9 @@ def _projection(column: Column) -> exp.Expression:
     name = exp.to_identifier(column.name, quoted=True)
     if not column.masked:
         return exp.column(name)
-    # A fixed NULL, not a hash: nothing about the hidden value can be worked out from it.
-    masked = exp.cast(exp.null(), exp.DataType.build(column.type, dialect=DIALECT))
-    return exp.alias_(masked, name)
+    # A fixed NULL, not a hash: nothing about the hidden value can be worked out from it. The type
+    # is in DuckDB's own words, which the parser does not know all of.
+    return exp.alias_(exp.Var(this=f"CAST(NULL AS {column.type})"), name)
 
 
 def _row_filter(rule: TableRule) -> exp.Expression | None:

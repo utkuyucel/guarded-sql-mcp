@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -191,6 +192,23 @@ def test_missing_database_file_stops_the_start_with_one_line(tmp_path):
     assert not (tmp_path / "nope.duckdb").exists()
 
 
+def test_database_in_a_folder_that_may_not_be_entered_stops_the_start(db, tmp_path):
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    db.rename(closed / "demo.duckdb")
+    closed.chmod(0)
+    if os.access(closed, os.X_OK):
+        pytest.skip("this user may enter every folder")
+
+    try:
+        ended = _start("--db", str(closed / "demo.duckdb"), "--policy", str(DEMO_POLICY))
+    finally:
+        closed.chmod(0o700)
+
+    assert ended.returncode != 0
+    assert "Traceback" not in ended.stderr
+
+
 def test_policy_that_does_not_fit_stops_the_start_with_one_line(db, tmp_path):
     policy = tmp_path / "policy.yml"
     policy.write_text("limits: {max_rows: 10, timeout_seconds: 1}\ntables: {main.nope: {}}\n")
@@ -208,6 +226,7 @@ def test_policy_that_does_not_fit_stops_the_start_with_one_line(db, tmp_path):
         ("--policy", "missing.yml", "the policy file could not be read"),
         ("--db", "notes.txt", "not a valid DuckDB database file"),
         ("--audit-log", "no/such/folder/audit.jsonl", "No such file or directory"),
+        ("--audit-log", "a" * 300, "File name too long"),
     ],
 )
 def test_file_that_cannot_be_used_stops_the_start_with_one_line(db, tmp_path, option, file, reason):

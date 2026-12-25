@@ -83,12 +83,20 @@ class Gateway:
             self._audit.record(tool="run_query", sql=sql, outcome="refused", reason=str(refusal))
             raise
         except QueryFailed as failure:
-            said = {"reason": str(failure), "detail": failure.detail}
-            self._audit.record(tool="run_query", sql=sql, outcome="failed", **said)
+            self._record_failure(sql, failure)
             raise
+        except Exception as error:
+            # Not foreseen, such as a date Python has no value for. The text can quote data.
+            failure = QueryFailed(f"the query failed ({type(error).__name__})", str(error))
+            self._record_failure(sql, failure)
+            raise failure from error
         counted = {"rows": len(result.rows), "truncated": result.truncated}
         self._audit.record(tool="run_query", sql=sql, outcome="answered", **counted)
         return result
+
+    def _record_failure(self, sql: str, failure: QueryFailed) -> None:
+        said = {"reason": str(failure), "detail": failure.detail}
+        self._audit.record(tool="run_query", sql=sql, outcome="failed", **said)
 
     def _guarded(self, sql: str) -> QueryResult:
         tree = guard.parse_select(sql)

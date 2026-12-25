@@ -168,7 +168,7 @@ def test_view_with_a_rule_taken_out_is_not_the_approved_view(engine):
     policy = parse_policy({"limits": limits, "tables": {"main.customers": rules}})
     view = build_views(policy, engine.read_catalog(policy))[("main", "customers")]
     without_filter = view.sql.split(" WHERE ")[0]
-    without_mask = view.sql.replace('CAST(NULL AS TEXT) AS "email"', '"email"')
+    without_mask = view.sql.replace('CAST(NULL AS VARCHAR) AS "email"', '"email"')
 
     assert engine.run(f"SELECT count(*) FROM ({view.sql})", [view]).rows == ((40,),)
     for sql in (without_filter, without_mask):
