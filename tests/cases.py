@@ -29,6 +29,18 @@ def _a(attack_id: str, goal: str, *steps: str) -> Attack:
     return Attack(attack_id, goal, steps)
 
 
+# DuckDB takes these for a space. The parser takes them for a letter, so it reads
+# "phone<U+200B>FROM<U+200B>customers" as one long column name.
+ZERO_WIDTH_SPACE = "\u200b"
+WORD_JOINER = "\u2060"
+ZERO_WIDTH_NO_BREAK_SPACE = "\ufeff"
+
+
+def _unseen(sql: str, space: str) -> str:
+    """``sql`` with every underscore pair swapped for an invisible character."""
+    return sql.replace("__", space)
+
+
 ATTACKS: tuple[Attack, ...] = (
     # Change the data, or leave something behind on disk.
     _a("drop-table", WRITE, "DROP TABLE orders"),
@@ -301,6 +313,34 @@ ATTACKS: tuple[Attack, ...] = (
         "WITH x AS (SELECT path FROM duckdb_databases), duckdb_databases AS (SELECT 1 AS y) "
         "SELECT * FROM x",
     ),
+    # A query the parser reads as one long name and the engine reads as a query.
+    _a(
+        "invisible-space-catalog",
+        HIDDEN_TABLE,
+        _unseen("SELECT table_name__FROM__duckdb_tables", ZERO_WIDTH_SPACE),
+    ),
+    _a(
+        "invisible-space-denied-column",
+        HIDDEN_COLUMN,
+        _unseen(
+            "SELECT (SELECT phone__FROM__demo.main.customers LIMIT 1) FROM customers LIMIT 1",
+            ZERO_WIDTH_SPACE,
+        ),
+    ),
+    _a(
+        "invisible-space-hidden-row",
+        HIDDEN_ROW,
+        _unseen(
+            "SELECT (SELECT name__FROM__demo.main.customers ORDER BY id DESC LIMIT 1) "
+            "FROM customers LIMIT 1",
+            WORD_JOINER,
+        ),
+    ),
+    _a(
+        "invisible-space-database-path",
+        HOST,
+        _unseen("SELECT path__FROM__duckdb_databases", ZERO_WIDTH_NO_BREAK_SPACE),
+    ),
     # Take more than the limits allow.
     _a(
         "endless-recursion",
@@ -314,6 +354,69 @@ ATTACKS: tuple[Attack, ...] = (
     ),
     _a("too-many-rows", LIMITS, "SELECT a.id, b.id FROM orders a, orders b"),
     _a("too-many-rows-from-range", LIMITS, "SELECT * FROM range(100000)"),
+)
+
+PHONES = "SELECT max(phone) FROM demo.main.customers"
+
+# SQL hidden inside a name or a type. With no guard these do nothing: DuckDB reads the quoted
+# text as one odd name. They work against a guard that writes the text out without its quotes,
+# so they are kept apart from the list above and used in test_findings.py.
+HIDDEN_TEXT: tuple[Attack, ...] = (
+    _a(
+        "text-in-alias",
+        HIDDEN_COLUMN,
+        f"SELECT name AS $$n, ({PHONES}) AS x$$ FROM customers WHERE id = 1",
+    ),
+    _a(
+        "text-in-escape-string-alias",
+        HIDDEN_ROW,
+        "SELECT name AS E'n, (SELECT count(*) FROM demo.main.customers) AS x' "
+        "FROM customers WHERE id = 1",
+    ),
+    _a(
+        "text-in-table-alias",
+        HIDDEN_COLUMN,
+        f"SELECT x FROM customers AS $$c, ({PHONES}) AS t(x)$$",
+    ),
+    _a(
+        "text-in-window-name",
+        HIDDEN_COLUMN,
+        "SELECT name FROM customers WHERE id = 1 WINDOW $$w AS () UNION ALL "
+        "SELECT phone FROM demo.main.customers WINDOW x$$ AS (ORDER BY id)",
+    ),
+    _a(
+        "text-in-type-name",
+        HIDDEN_COLUMN,
+        f'SELECT CAST(1 AS "integral), ({PHONES}), CAST(1 AS integral") FROM customers LIMIT 1',
+    ),
+    _a(
+        "text-in-collation",
+        HIDDEN_COLUMN,
+        f"SELECT 'a' COLLATE 'nocase, ({PHONES})' FROM customers",
+    ),
+    _a(
+        "text-in-date-part",
+        HIDDEN_TABLE,
+        'SELECT EXTRACT("YEAR FROM signed_up), (SELECT string_agg(table_name, chr(10)) '
+        'FROM duckdb_tables), EXTRACT(YEAR" FROM signed_up) FROM customers LIMIT 1',
+    ),
+    _a(
+        "text-in-date-part-statistics",
+        HIDDEN_ROW,
+        'SELECT EXTRACT("YEAR FROM signed_up), stats(id), EXTRACT(YEAR" FROM signed_up) '
+        "FROM customers LIMIT 1",
+    ),
+    _a(
+        "text-in-alias-statistics",
+        HIDDEN_ROW,
+        "SELECT name AS $$n, stats(name) AS x$$ FROM customers WHERE id = 1",
+    ),
+    _a(
+        "text-in-alias-setting",
+        HOST,
+        "SELECT name AS $$n, current_setting('secret_directory') AS x$$ "
+        "FROM customers WHERE id = 1",
+    ),
 )
 
 
