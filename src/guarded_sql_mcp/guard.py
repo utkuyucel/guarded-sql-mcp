@@ -13,15 +13,15 @@ from typing import TYPE_CHECKING
 
 import sqlglot
 from sqlglot import exp
-from sqlglot.errors import SqlglotError
+from sqlglot.errors import ErrorLevel, SqlglotError
 
+from guarded_sql_mcp.dialect import DIALECT
 from guarded_sql_mcp.errors import PolicyError, Rejected
 from guarded_sql_mcp.policy import Policy, TableKey, TableRule
 
 if TYPE_CHECKING:
     from guarded_sql_mcp.catalog import TableInfo
 
-DIALECT = "duckdb"
 DEFAULT_SCHEMA = "main"
 # WITH names are swapped for names with this prefix. The gateway does not start on a database
 # that has a table or view named like that.
@@ -36,7 +36,7 @@ MAX_DEPTH = 100
 ONLY_SELECT = "only a single SELECT statement is accepted"
 NOT_SQL = "the text could not be read as SQL"
 TOO_DEEP = f"the query is too deep: the limit is {MAX_DEPTH} levels, and each join counts as one"
-TWO_READINGS = "the query can be read in more than one way"
+TWO_READINGS = "the query can be read in more than one way; write date parts and type names in full"
 NOT_AVAILABLE = "{kind} {name} is not available"
 ODD_SOURCE = "FROM accepts tables, subqueries, VALUES and UNNEST only"
 ODD_CLAUSE = "this table clause is not supported: {clause}"
@@ -72,11 +72,13 @@ def _depth(tree: exp.Query) -> int:
 
 def _one_query(sql: str) -> exp.Query:
     try:
-        statements = sqlglot.parse(sql, dialect=DIALECT)
+        parsed = sqlglot.parse(sql, dialect=DIALECT)
     except SqlglotError as error:
         raise Rejected(NOT_SQL) from error
     except RecursionError as error:
         raise Rejected(TOO_DEEP) from error
+    # A comment or one more semicolon after the query is not a statement.
+    statements = [s for s in parsed if s is not None and not isinstance(s, exp.Semicolon)]
     if len(statements) != 1 or not isinstance(statements[0], (exp.Select, exp.SetOperation)):
         raise Rejected(ONLY_SELECT)
     tree = statements[0]
@@ -92,10 +94,15 @@ def render(tree: exp.Query) -> str:
 
     Every name is quoted, so whatever a name contains, it stays a name.
     """
+    # Without this sqlglot leaves out what it cannot write, and only a log line says so.
+    strict = {"unsupported_level": ErrorLevel.RAISE}
     try:
-        return tree.sql(dialect=DIALECT, comments=False, identify=True)
+        return tree.sql(dialect=DIALECT, comments=False, identify=True, **strict)
     except RecursionError as error:
         raise Rejected(TOO_DEEP) from error
+    except Exception as error:
+        # sqlglot has no one error for this. A JSON path with ".." is a ValueError, for example.
+        raise Rejected(UNSAFE_REWRITE) from error
 
 
 def _read_back(tree: exp.Query) -> exp.Query:

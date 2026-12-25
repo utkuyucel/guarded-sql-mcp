@@ -36,6 +36,8 @@ QUERIES = (
     "SELECT string_agg(name, ', ' ORDER BY id) FILTER (WHERE id > 1) FROM customers",
     "SELECT trim(BOTH 'x' FROM name), substring(name FROM 1 FOR 2) FROM customers LIMIT 5",
     "SELECT u.n, v.x FROM unnest([1]) AS u(n), (VALUES (1)) AS v(x)",
+    "SELECT INTERVAL '3' day, INTERVAL '2 hours' AS i, INTERVAL (id) month FROM orders",
+    "SELECT TIMESTAMP '2026-01-01'::date, decimal(5, 2) '1.5', coalesce('{}' -> 'a', 'b')",
 )
 HIDDEN = (
     "x), (SELECT 1 FROM planted), (x",

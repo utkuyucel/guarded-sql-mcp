@@ -71,11 +71,18 @@ def test_statement_that_is_not_a_select_is_refused(sql):
         "SELECT 1; SELECT 2",
         "SELECT ';'; DELETE FROM orders",
         "SELECT 1 -- x\n; DELETE FROM orders",
+        "SELECT 1;; DELETE FROM orders",
+        "SELECT 1; -- x\nDELETE FROM orders",
     ],
 )
 def test_more_than_one_statement_is_refused(sql):
     with pytest.raises(Rejected):
         guard.parse_select(sql)
+
+
+@pytest.mark.parametrize("end", [";", ";;", "; -- done", ";\n/* done */ ;"])
+def test_what_comes_after_the_query_and_is_no_statement_is_left_out(end):
+    assert guard.render(guard.parse_select(f"SELECT 1{end}")) == "SELECT 1"
 
 
 @pytest.mark.parametrize(
@@ -139,6 +146,22 @@ def test_query_as_deep_as_the_limit_is_accepted():
     tree = guard.parse_select("SELECT 1 FROM orders" + ", orders" * joins)
 
     assert len(tree.args["joins"]) == joins
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        # Written out, these would lose the "l" and the slice, and answer another question.
+        "SELECT regexp_replace(name, '.', '-', 'gl') FROM customers",
+        "SELECT js -> '$.a[1:2]' FROM orders",
+        # The parser reads these and then fails while it writes them.
+        "SELECT js -> '$..name' FROM orders",
+        "SELECT DATETIME(signed_up) FROM customers",
+    ],
+)
+def test_query_that_cannot_be_written_out_in_full_is_refused(sql):
+    with pytest.raises(Rejected, match="rewritten safely"):
+        guard.parse_select(sql)
 
 
 def test_refusal_does_not_repeat_the_query():
