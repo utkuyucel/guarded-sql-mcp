@@ -135,6 +135,9 @@ class TableRef:
 def _refuse_unknown_functions(tree: exp.Query) -> None:
     # A function the parser has no node for could be anything in the engine: a macro stored
     # in the database, a settings reader, or stats(), which reports rows a filter removes.
+    if tree.find(exp.FromJson) is not None:
+        # It takes the name of a type as text, where no check would see a stored one.
+        raise Rejected(NOT_AVAILABLE.format(kind="function", name="from_json"))
     unknown = next(tree.find_all(exp.Anonymous), None)
     if unknown is not None:
         raise Rejected(NOT_AVAILABLE.format(kind="function", name=unknown.name.lower()))
@@ -229,6 +232,11 @@ class TableView:
         return render(self.select)
 
 
+def _column(name: str, type_: str, masked: bool) -> Column:
+    # An ENUM type is the list of its values, so a masked one is shown as plain text.
+    return Column(name, "VARCHAR" if masked and "ENUM(" in type_ else type_, masked)
+
+
 def _projection(column: Column) -> exp.Expression:
     name = exp.to_identifier(column.name, quoted=True)
     if not column.masked:
@@ -260,7 +268,7 @@ def _view(rule: TableRule, info: TableInfo) -> TableView:
     shown = [(name, type_) for name, type_ in info.columns if name.lower() not in rule.denied]
     if not shown:
         raise PolicyError(f"{table_name} has no column left to show")
-    columns = tuple(Column(name, type_, name.lower() in rule.masked) for name, type_ in shown)
+    columns = tuple(_column(name, type_, name.lower() in rule.masked) for name, type_ in shown)
     table = exp.table_(info.name, db=info.schema, catalog=info.catalog, quoted=True)
     select = exp.select(*map(_projection, columns)).from_(table)
     condition = _row_filter(rule)
@@ -294,12 +302,26 @@ def _refuse_stray_tables(tree: exp.Query, placed: set[int]) -> None:
             raise Rejected(UNSAFE_REWRITE)
 
 
+def _named(item: exp.Expression) -> exp.Expression:
+    if item.alias or item.is_star or item.find(exp.Table) is None:
+        return item
+    return exp.alias_(item, item.sql(dialect=DIALECT), quoted=True, copy=False)
+
+
+def _name_columns(tree: exp.Query) -> None:
+    # DuckDB names a column without an alias after the SQL it runs. Once the tables are swapped,
+    # that SQL holds the policy, so such a column is named after the agent's own text first.
+    for select in list(tree.find_all(exp.Select)):
+        select.set("expressions", [_named(item) for item in select.expressions])
+
+
 def apply_views(tree: exp.Query, refs: list[TableRef], views: Mapping[TableKey, TableView]) -> None:
     """Layer 3. Swap each allowed table for a subquery that already has its rules applied.
 
     Masks and filters sit under the agent's query, not on its result, so a function, a
     filter or a grouping on a hidden value has nothing to work with.
     """
+    _name_columns(tree)
     placed: set[int] = set()
     for ref in refs:
         alias = ref.node.args.get("alias") or exp.TableAlias(this=ref.node.this.copy())

@@ -332,9 +332,11 @@ def test_table_function_is_refused(sql):
         "SELECT error(name) FROM customers",
         "SELECT sleep_ms(60000)",
         "SELECT lower(newest_key())",
+        # Known to the parser, but it takes the name of a stored type as text.
+        """SELECT from_json('"x"', '"demo.main.mood"')""",
     ],
 )
-def test_function_the_parser_does_not_know_is_refused(sql):
+def test_function_the_guard_cannot_vouch_for_is_refused(sql):
     assert "is not available" in _refusal(sql)
 
 
@@ -520,7 +522,7 @@ def test_table_without_rules_is_still_replaced_by_its_full_name():
 
 def test_every_reference_is_replaced_also_inside_subqueries():
     rewritten = _rewrite(
-        "SELECT (SELECT max(email) FROM customers) FROM customers a JOIN customers b ON a.id = b.id"
+        "SELECT (SELECT max(id) FROM customers) AS n FROM customers a JOIN customers b USING (id)"
     )
 
     assert rewritten.count(CUSTOMERS) == 3
@@ -564,6 +566,16 @@ def test_view_lists_visible_columns_and_marks_masked_ones():
         ("email", "VARCHAR", True),
         ("tenant", "VARCHAR", False),
     ]
+
+
+def test_column_that_reads_a_table_gets_the_agents_text_as_its_name():
+    # The engine would name it after the SQL it runs, with the full table name in it.
+    rewritten = _rewrite("SELECT (SELECT max(id) FROM orders), 1 + 1, count(*) FROM orders")
+
+    assert rewritten == (
+        f'SELECT (SELECT MAX("id") FROM {ORDERS} AS "orders") AS "(SELECT MAX(""id"") FROM '
+        f'""orders"")", 1 + 1, COUNT(*) FROM {ORDERS} AS "orders"'
+    )
 
 
 def _policy_for_customers(**rule):

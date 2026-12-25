@@ -34,10 +34,14 @@ _LOCKDOWN = (
     "SET autoinstall_known_extensions = false",
     "SET allow_community_extensions = false",
     f"SET memory_limit = '{MEMORY_LIMIT}'",
+    # This step looks at hidden rows too, and what it finds decides the order of unsorted rows.
+    "SET disabled_optimizers = 'statistics_propagation'",
     "SET enable_external_access = false",
     "SET disabled_filesystems = 'LocalFileSystem'",
     "SET lock_configuration = true",
 )
+# By its bare name, a query then finds built-in functions, types and views, and nothing stored.
+_BUILT_INS_ONLY = "SET search_path = 'system.main'"
 # What rows can come from in the engine's syntax tree, besides subqueries, joins and VALUES.
 _SOURCES = ("BASE_TABLE", "TABLE_FUNCTION", "SHOW_REF", "PIVOT")
 # Raised before any row is read, and their first line names only what the query itself wrote.
@@ -113,6 +117,10 @@ class Engine:
             name = node.get("function_name")
             if name in self._stored:
                 raise Rejected(NOT_AVAILABLE.format(kind="function", name=name))
+            # Types can be stored as well, and an ENUM is a list of values. A built-in type is
+            # written without a schema.
+            if node.get("type_name") and (node.get("schema") or node.get("catalog")):
+                raise Rejected(NOT_AVAILABLE.format(kind="type", name=node["type_name"]))
             if node.get("type") in _SOURCES and not _is_harmless(node):
                 raise Rejected(NOT_APPROVED)
 
@@ -137,6 +145,9 @@ class Engine:
     def _fetch(self, sql: str) -> QueryResult:
         cap = self._limits.max_rows
         cursor = self._con.cursor()
+        # Some calls look like a column in the syntax tree, such as current_schema. The check could
+        # not see that a stored macro has taken that name.
+        cursor.execute(_BUILT_INS_ONLY)
         timer = threading.Timer(self._limits.timeout_seconds, cursor.interrupt)
         timer.start()
         try:

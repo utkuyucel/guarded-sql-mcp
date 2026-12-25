@@ -137,6 +137,30 @@ def test_function_stored_in_the_database_is_refused(tmp_path, macro, sql, name):
     assert str(refusal.value) == f"function {name} is not available"
 
 
+@pytest.mark.parametrize("name", ["current_schema", "current_date"])
+def test_name_without_brackets_never_calls_a_stored_macro(tmp_path, name):
+    # In the syntax tree this looks like a column, so the check of the functions cannot see it.
+    path = tmp_path / "demo.duckdb"
+    build_demo(path, hidden_seed=1)
+    with duckdb.connect(str(path)) as connection:
+        connection.execute("CREATE MACRO current_schema() AS (SELECT max(secret) FROM api_keys)")
+        connection.execute("CREATE MACRO today() AS (SELECT max(secret) FROM api_keys)")
+    engine = Engine(path, POLICY.limits)
+
+    try:
+        ((answer,),) = engine.run(f"SELECT {name}", NOTHING).rows
+    finally:
+        engine.close()
+
+    assert "FAKE-KEY" not in str(answer)
+
+
+@pytest.mark.parametrize("type_", ["main.mood", "demo.main.mood[]", "hr.mood", "STRUCT(a hr.mood)"])
+def test_type_written_with_a_schema_is_refused(engine, type_):
+    with pytest.raises(Rejected, match="type mood is not available"):
+        engine.run(f"SELECT CAST(NULL AS {type_})", NOTHING)
+
+
 def test_view_with_a_rule_taken_out_is_not_the_approved_view(engine):
     # The engine compares its own reading of the subquery with its own reading of the policy.
     rules = {"row_filter": "tenant = 'acme'", "columns": {"email": "mask", "phone": "deny"}}

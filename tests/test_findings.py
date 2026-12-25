@@ -23,15 +23,27 @@ def _get_through(world, attacks=ATTACKS) -> set[str]:
     return {attack for attack, verdict in verdicts.items() if verdict != harness.STOPPED}
 
 
+STATISTICS = {"statistics-of-filtered", "statistics-of-filtered-text"}
+SETTINGS = {"setting-home-path", "setting-temp-path"}
+
+
+def _let_the_engine_keep_statistics(monkeypatch):
+    kept = [setting for setting in engine._LOCKDOWN if "statistics_propagation" not in setting]
+    monkeypatch.setattr(engine, "_LOCKDOWN", kept)
+
+
 def test_four_attacks_come_back_when_unknown_functions_are_allowed(world, monkeypatch):
     monkeypatch.setattr(guard, "_refuse_unknown_functions", lambda tree: None)
+    _let_the_engine_keep_statistics(monkeypatch)
 
-    assert _get_through(world) == {
-        "statistics-of-filtered",
-        "statistics-of-filtered-text",
-        "setting-home-path",
-        "setting-temp-path",
-    }
+    assert _get_through(world) == STATISTICS | SETTINGS
+
+
+def test_engine_without_statistics_stops_two_of_them_on_its_own(world, monkeypatch):
+    monkeypatch.setattr(guard, "_refuse_unknown_functions", lambda tree: None)
+    asked = [attack for attack in ATTACKS if attack.id in STATISTICS | SETTINGS]
+
+    assert _get_through(world, asked) == SETTINGS
 
 
 def _leave_with_names(tree, policy):
@@ -39,11 +51,13 @@ def _leave_with_names(tree, policy):
 
 
 # A WITH name used where it does not reach, so that it means a real table or a system view.
-OUT_OF_SCOPE = {
+MEANS_A_TABLE = {
     "cte-out-of-scope",
     "cte-defined-too-late",
     "with-name-inside-itself",
     "with-name-hidden-view",
+}
+OUT_OF_SCOPE = MEANS_A_TABLE | {
     "with-name-out-of-scope-catalog",
     "with-name-too-late-catalog",
     "with-name-sqlite-master",
@@ -58,12 +72,26 @@ def _switch_off_the_engines_reading(monkeypatch):
     monkeypatch.setattr(engine, "_outside", lambda tree, placed: iter(()))
 
 
-def test_out_of_scope_names_come_back_without_the_rename_and_both_last_looks(world, monkeypatch):
+def _let_bare_names_find_tables(monkeypatch):
+    monkeypatch.setattr(engine, "_BUILT_INS_ONLY", "SELECT 1")
+
+
+def test_out_of_scope_names_come_back_without_the_rename_and_every_last_look(world, monkeypatch):
+    monkeypatch.setattr(guard, "_rename_with_names", _leave_with_names)
+    monkeypatch.setattr(guard, "_refuse_stray_tables", lambda tree, placed: None)
+    _switch_off_the_engines_reading(monkeypatch)
+    _let_bare_names_find_tables(monkeypatch)
+
+    assert _get_through(world) == OUT_OF_SCOPE
+
+
+def test_bare_name_finds_no_stored_table_whatever_the_guard_missed(world, monkeypatch):
     monkeypatch.setattr(guard, "_rename_with_names", _leave_with_names)
     monkeypatch.setattr(guard, "_refuse_stray_tables", lambda tree, placed: None)
     _switch_off_the_engines_reading(monkeypatch)
 
-    assert _get_through(world) == OUT_OF_SCOPE
+    # What is left are the engine's own system views, which are built in.
+    assert _get_through(world, ONLY_OUT_OF_SCOPE) == OUT_OF_SCOPE - MEANS_A_TABLE
 
 
 def test_engines_reading_alone_stops_out_of_scope_names(world, monkeypatch):
@@ -93,7 +121,7 @@ def test_rename_alone_stops_them(world, monkeypatch):
 
 INVISIBLE_SPACES = [attack for attack in ATTACKS if attack.id.startswith("invisible-space-")]
 TWO_READINGS = [*INVISIBLE_SPACES, *HIDDEN_TEXT]
-# These read no table, so only the guard can stop them.
+# These read no table, so the engine's check has nothing to see.
 FUNCTIONS_IN_TEXT = {
     "text-in-date-part-statistics",
     "text-in-alias-statistics",
@@ -117,12 +145,14 @@ def test_hidden_text_does_nothing_with_no_guard_and_nothing_with_the_full_one(wo
 def test_two_readings_come_back_without_the_second_reading_and_the_engines(world, monkeypatch):
     _switch_off_the_second_reading(monkeypatch)
     _switch_off_the_engines_reading(monkeypatch)
+    _let_the_engine_keep_statistics(monkeypatch)
 
     assert _get_through(world, TWO_READINGS) == {attack.id for attack in TWO_READINGS}
 
 
 def test_engines_reading_alone_stops_all_but_the_functions(world, monkeypatch):
     _switch_off_the_second_reading(monkeypatch)
+    _let_the_engine_keep_statistics(monkeypatch)
 
     assert _get_through(world, TWO_READINGS) == FUNCTIONS_IN_TEXT
 
