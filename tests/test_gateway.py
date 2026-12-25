@@ -48,6 +48,21 @@ def test_denied_column_does_not_exist_for_the_agent(gateway):
         gateway.query("SELECT phone FROM customers")
 
 
+def test_macro_named_like_a_known_function_cannot_go_past_the_rules(db, tmp_path):
+    # The guard knows a function called sum, and customers is a table the policy allows. Only
+    # the engine can tell that this sum is a macro that reads the table without its rules.
+    with duckdb.connect(str(db)) as connection:
+        connection.execute("CREATE MACRO sum(x) AS (SELECT max(phone) FROM demo.main.customers)")
+    gateway = Gateway.open(db, load_policy(DEMO_POLICY), AuditLog(tmp_path / "audit.jsonl"))
+
+    try:
+        with pytest.raises(Rejected, match="function sum is not available"):
+            gateway.query("SELECT sum(id) FROM customers")
+        assert gateway.query("SELECT count(*) FROM customers").rows == ((40,),)
+    finally:
+        gateway.close()
+
+
 def test_row_position_of_the_real_table_is_not_exposed(gateway):
     # rowid counts hidden rows too, so its gaps would show where they are.
     with pytest.raises(QueryFailed):

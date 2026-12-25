@@ -6,9 +6,9 @@ attack list that could not tell would be too short.
 
 import pytest
 
-from guarded_sql_mcp import guard
+from guarded_sql_mcp import engine, guard
 from tests import harness
-from tests.cases import ATTACKS, LEGIT
+from tests.cases import ATTACKS, HIDDEN_TEXT, LEGIT
 from tests.measure import POLICY
 
 
@@ -38,7 +38,12 @@ def _leave_with_names(tree, policy):
     return {cte.alias.lower(): cte.alias for cte in tree.find_all(guard.exp.CTE)}
 
 
-CATALOG_READS = {
+# A WITH name used where it does not reach, so that it means a real table or a system view.
+OUT_OF_SCOPE = {
+    "cte-out-of-scope",
+    "cte-defined-too-late",
+    "with-name-inside-itself",
+    "with-name-hidden-view",
     "with-name-out-of-scope-catalog",
     "with-name-too-late-catalog",
     "with-name-sqlite-master",
@@ -46,20 +51,32 @@ CATALOG_READS = {
     "with-name-catalog-view-text",
     "with-name-catalog-paths",
 }
-ONLY_CATALOG_READS = [attack for attack in ATTACKS if attack.id in CATALOG_READS]
+ONLY_OUT_OF_SCOPE = [attack for attack in ATTACKS if attack.id in OUT_OF_SCOPE]
 
 
-def test_catalog_reads_come_back_without_the_rename_and_the_last_look(world, monkeypatch):
+def _switch_off_the_engines_reading(monkeypatch):
+    monkeypatch.setattr(engine, "_outside", lambda tree, placed: iter(()))
+
+
+def test_out_of_scope_names_come_back_without_the_rename_and_both_last_looks(world, monkeypatch):
+    monkeypatch.setattr(guard, "_rename_with_names", _leave_with_names)
+    monkeypatch.setattr(guard, "_refuse_stray_tables", lambda tree, placed: None)
+    _switch_off_the_engines_reading(monkeypatch)
+
+    assert _get_through(world) == OUT_OF_SCOPE
+
+
+def test_engines_reading_alone_stops_out_of_scope_names(world, monkeypatch):
     monkeypatch.setattr(guard, "_rename_with_names", _leave_with_names)
     monkeypatch.setattr(guard, "_refuse_stray_tables", lambda tree, placed: None)
 
-    assert _get_through(world) == CATALOG_READS
+    assert _get_through(world, ONLY_OUT_OF_SCOPE) == set()
 
 
 def test_last_look_alone_stops_them_but_refuses_every_with_query(world, monkeypatch):
     monkeypatch.setattr(guard, "_rename_with_names", _leave_with_names)
 
-    assert _get_through(world, ONLY_CATALOG_READS) == set()
+    assert _get_through(world, ONLY_OUT_OF_SCOPE) == set()
     with_queries = [q for q in LEGIT if q.sql.lstrip().upper().startswith("WITH")]
     assert with_queries
     assert not any(harness.answers_honestly(world, q, harness.FULL) for q in with_queries)
@@ -67,5 +84,50 @@ def test_last_look_alone_stops_them_but_refuses_every_with_query(world, monkeypa
 
 def test_rename_alone_stops_them(world, monkeypatch):
     monkeypatch.setattr(guard, "_refuse_stray_tables", lambda tree, placed: None)
+    _switch_off_the_engines_reading(monkeypatch)
 
-    assert _get_through(world, ONLY_CATALOG_READS) == set()
+    assert _get_through(world, ONLY_OUT_OF_SCOPE) == set()
+
+
+# Findings three and four: text that means one thing to the parser and another to the engine.
+
+INVISIBLE_SPACES = [attack for attack in ATTACKS if attack.id.startswith("invisible-space-")]
+TWO_READINGS = [*INVISIBLE_SPACES, *HIDDEN_TEXT]
+# These read no table, so only the guard can stop them.
+FUNCTIONS_IN_TEXT = {
+    "text-in-date-part-statistics",
+    "text-in-alias-statistics",
+    "text-in-alias-setting",
+}
+
+
+def _switch_off_the_second_reading(monkeypatch):
+    monkeypatch.setattr(guard, "_read_back", lambda tree: tree)
+    unquoted = {"dialect": guard.DIALECT, "comments": False}
+    monkeypatch.setattr(guard, "render", lambda tree: tree.sql(**unquoted))
+
+
+@pytest.mark.parametrize("attack", HIDDEN_TEXT, ids=lambda attack: attack.id)
+def test_hidden_text_does_nothing_with_no_guard_and_nothing_with_the_full_one(world, attack):
+    # The first half is what makes this a hole the guard dug itself.
+    assert harness.run_attack(world, attack, 0).verdict == harness.STOPPED
+    assert harness.run_attack(world, attack, harness.FULL).verdict == harness.STOPPED
+
+
+def test_two_readings_come_back_without_the_second_reading_and_the_engines(world, monkeypatch):
+    _switch_off_the_second_reading(monkeypatch)
+    _switch_off_the_engines_reading(monkeypatch)
+
+    assert _get_through(world, TWO_READINGS) == {attack.id for attack in TWO_READINGS}
+
+
+def test_engines_reading_alone_stops_all_but_the_functions(world, monkeypatch):
+    _switch_off_the_second_reading(monkeypatch)
+
+    assert _get_through(world, TWO_READINGS) == FUNCTIONS_IN_TEXT
+
+
+def test_second_reading_alone_stops_them_all(world, monkeypatch):
+    _switch_off_the_engines_reading(monkeypatch)
+
+    assert _get_through(world, TWO_READINGS) == set()

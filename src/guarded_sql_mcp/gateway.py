@@ -25,9 +25,8 @@ def _check_reserved_names(engine: Engine) -> None:
 def _check_rules(engine: Engine, views: Views) -> None:
     """Run every rule over its whole table once. A rule that cannot work must fail here."""
     for key, view in views.items():
-        sql = f"SELECT count(*) FROM ({guard.render(view.select)}) AS rule_check"
         try:
-            engine.run(sql, frozenset({view.engine_name}))
+            engine.run(f"SELECT count(*) FROM ({view.sql}) AS rule_check", [view])
         except (Rejected, QueryFailed) as error:
             reason = (getattr(error, "detail", "") or str(error)).splitlines()[0]
             raise PolicyError(f"the rule for {'.'.join(key)} does not run: {reason}") from error
@@ -94,6 +93,6 @@ class Gateway:
     def _guarded(self, sql: str) -> QueryResult:
         tree = guard.parse_select(sql)
         refs = guard.resolve_tables(tree, self._policy)
-        approved = frozenset(self._views[ref.key].engine_name for ref in refs)
         guard.apply_views(tree, refs, self._views)
+        approved = [self._views[key] for key in {ref.key for ref in refs}]
         return self._engine.run(guard.render(tree), approved)

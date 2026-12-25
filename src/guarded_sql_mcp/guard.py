@@ -27,10 +27,16 @@ DEFAULT_SCHEMA = "main"
 # that has a table or view named like that.
 WITH_PREFIX = "_with_"
 _RESERVED_NAME = re.compile(rf"{WITH_PREFIX}\d+")
+# A quoted string or a quoted name the way render() writes them, with inner quotes doubled.
+_QUOTED = re.compile(r"'(?:[^']|'')*'" r'|"(?:[^"]|"")*"')
+# DuckDB sets no limit on joins. Some thousands of them overflow its stack in the engine's own
+# check, and that ends the whole process. Ordinary queries stay below 20 levels.
+MAX_DEPTH = 100
 
 ONLY_SELECT = "only a single SELECT statement is accepted"
 NOT_SQL = "the text could not be read as SQL"
-TOO_DEEP = "the query is nested too deeply"
+TOO_DEEP = f"the query is too deep: the limit is {MAX_DEPTH} levels, and each join counts as one"
+TWO_READINGS = "the query can be read in more than one way"
 NOT_AVAILABLE = "{kind} {name} is not available"
 ODD_SOURCE = "FROM accepts tables, subqueries, VALUES and UNNEST only"
 ODD_CLAUSE = "this table clause is not supported: {clause}"
@@ -52,8 +58,19 @@ _NOT_A_QUERY = (
 )
 
 
-def parse_select(sql: str) -> exp.Query:
-    """Layer 1. Accept exactly one statement, and only if it is a plain query."""
+def _depth(tree: exp.Query) -> int:
+    """How many levels the query has in DuckDB, where each join sits inside the next one."""
+    deepest = 0
+    todo = [(tree, 1)]
+    while todo:
+        node, level = todo.pop()
+        level += len(node.args.get("joins") or ())
+        deepest = max(deepest, level)
+        todo.extend((child, level + 1) for child in node.iter_expressions())
+    return deepest
+
+
+def _one_query(sql: str) -> exp.Query:
     try:
         statements = sqlglot.parse(sql, dialect=DIALECT)
     except SqlglotError as error:
@@ -65,19 +82,46 @@ def parse_select(sql: str) -> exp.Query:
     tree = statements[0]
     if next(tree.find_all(*_NOT_A_QUERY), None) is not None:
         raise Rejected(ONLY_SELECT)
+    if _depth(tree) > MAX_DEPTH:
+        raise Rejected(TOO_DEEP)
     return tree
 
 
 def render(tree: exp.Query) -> str:
     """The SQL that is sent to the engine: the parsed query written out again, without comments.
 
-    The agent's own text never reaches the engine, so the engine cannot read it differently
-    from how the guard did.
+    Every name is quoted, so whatever a name contains, it stays a name.
     """
     try:
-        return tree.sql(dialect=DIALECT, comments=False)
+        return tree.sql(dialect=DIALECT, comments=False, identify=True)
     except RecursionError as error:
         raise Rejected(TOO_DEEP) from error
+
+
+def _read_back(tree: exp.Query) -> exp.Query:
+    """Write the query out, read that, and go on with what was read.
+
+    The parser keeps some things as plain text, such as a collation or the part in EXTRACT,
+    and writes them out without the quotes they came in. SQL hidden there is one odd word in
+    the first tree and SQL in the engine. In the second tree it is SQL as well. If it holds a
+    name, the name gets its quotes only now, so the text changes and is refused. If not, the
+    later rules see it like the rest of the query.
+    """
+    text = render(tree)
+    again = _one_query(text)
+    # DuckDB takes some invisible characters for a space, the parser takes them for a letter.
+    if render(again) != text or not _QUOTED.sub("", text).isascii():
+        raise Rejected(TWO_READINGS)
+    return again
+
+
+def parse_select(sql: str) -> exp.Query:
+    """Layer 1. Accept exactly one statement, and only if it is a plain query.
+
+    The agent's own text goes no further. What comes back is read from the text the engine
+    would get, so the later layers check what will run and not what was sent.
+    """
+    return _read_back(_one_query(sql))
 
 
 @dataclass(frozen=True)
@@ -93,7 +137,7 @@ def _refuse_unknown_functions(tree: exp.Query) -> None:
     # in the database, a settings reader, or stats(), which reports rows a filter removes.
     unknown = next(tree.find_all(exp.Anonymous), None)
     if unknown is not None:
-        raise Rejected(NOT_AVAILABLE.format(kind="function", name=unknown.name))
+        raise Rejected(NOT_AVAILABLE.format(kind="function", name=unknown.name.lower()))
 
 
 def _wraps_query(source: exp.Expression) -> bool:
@@ -177,9 +221,12 @@ class TableView:
     """One allowed table as the agent gets to see it."""
 
     key: TableKey
-    engine_name: str
     columns: tuple[Column, ...]
     select: exp.Select
+
+    @property
+    def sql(self) -> str:
+        return render(self.select)
 
 
 def _projection(column: Column) -> exp.Expression:
@@ -219,7 +266,7 @@ def _view(rule: TableRule, info: TableInfo) -> TableView:
     condition = _row_filter(rule)
     if condition is not None:
         select = select.where(condition)
-    return TableView(rule.key, info.engine_name, columns, select)
+    return TableView(rule.key, columns, select)
 
 
 def build_views(policy: Policy, catalog: Mapping[TableKey, TableInfo]) -> dict[TableKey, TableView]:
@@ -230,9 +277,13 @@ def build_views(policy: Policy, catalog: Mapping[TableKey, TableInfo]) -> dict[T
     return {key: _view(rule, catalog[key]) for key, rule in policy.tables.items()}
 
 
+def is_reserved_name(name: str) -> bool:
+    return _RESERVED_NAME.fullmatch(name) is not None
+
+
 def _is_with_reference(table: exp.Table) -> bool:
     bare = isinstance(table.this, exp.Identifier) and not (table.db or table.catalog)
-    return bare and _RESERVED_NAME.fullmatch(table.name) is not None
+    return bare and is_reserved_name(table.name)
 
 
 def _refuse_stray_tables(tree: exp.Query, placed: set[int]) -> None:

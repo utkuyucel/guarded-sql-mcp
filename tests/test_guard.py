@@ -10,13 +10,13 @@ from guarded_sql_mcp.errors import Rejected
 
 
 def test_select_is_accepted_and_rendered_in_one_form():
-    assert guard.render(guard.parse_select("select 1 as x")) == "SELECT 1 AS x"
+    assert guard.render(guard.parse_select("select 1 as x")) == 'SELECT 1 AS "x"'
 
 
 def test_union_is_accepted():
     tree = guard.parse_select("SELECT 1 AS x UNION ALL SELECT 2")
 
-    assert guard.render(tree) == "SELECT 1 AS x UNION ALL SELECT 2"
+    assert guard.render(tree) == 'SELECT 1 AS "x" UNION ALL SELECT 2'
 
 
 def test_comments_do_not_reach_the_engine():
@@ -116,6 +116,31 @@ def test_very_deep_nesting_is_refused_instead_of_crashing():
         guard.render(guard.parse_select(sql))
 
 
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT 1 FROM orders" + ", orders" * guard.MAX_DEPTH,
+        "SELECT 1 FROM orders" + " JOIN orders ON TRUE" * guard.MAX_DEPTH,
+        "SELECT 1" + " EXCEPT SELECT 1" * guard.MAX_DEPTH,
+        "SELECT 1" + " + 1" * guard.MAX_DEPTH,
+    ],
+    ids=["comma", "join", "except", "sum"],
+)
+def test_query_deeper_than_the_limit_is_refused(sql):
+    # Tested on the guard alone: with thousands of joins the engine would end this process.
+    with pytest.raises(Rejected, match="too deep"):
+        guard.parse_select(sql)
+
+
+def test_query_as_deep_as_the_limit_is_accepted():
+    # The query, FROM, the table and its name are the other four levels.
+    joins = guard.MAX_DEPTH - 4
+
+    tree = guard.parse_select("SELECT 1 FROM orders" + ", orders" * joins)
+
+    assert len(tree.args["joins"]) == joins
+
+
 def test_refusal_does_not_repeat_the_query():
     # The message goes back to the agent and into logs; it should not carry query text.
     with pytest.raises(Rejected) as refusal:
@@ -129,7 +154,66 @@ def test_show_in_a_subquery_reaches_the_engine_only_as_a_quoted_table_name():
     # so the engine cannot run it as a SHOW statement, and the table allowlist refuses it next.
     rendered = guard.render(guard.parse_select("SELECT * FROM (SHOW TABLES)"))
 
-    assert rendered == 'SELECT * FROM ("SHOW" AS TABLES)'
+    assert rendered == 'SELECT * FROM ("SHOW" AS "TABLES")'
+
+
+def test_every_name_is_written_in_quotes():
+    # Whatever a name contains, it then stays one name in the engine.
+    tree = guard.parse_select("SELECT c.name AS n, lower(c.Country) FROM main.customers AS c")
+
+    assert guard.render(tree) == (
+        'SELECT "c"."name" AS "n", LOWER("c"."Country") FROM "main"."customers" AS "c"'
+    )
+
+
+def test_function_hidden_in_a_date_part_is_a_function_to_the_later_rules():
+    # The parser keeps the part in EXTRACT as plain text and writes it out without its quotes.
+    part = '"YEAR FROM CURRENT_DATE), NEWEST_KEY(), EXTRACT(YEAR"'
+    tree = guard.parse_select(f"SELECT EXTRACT({part} FROM CURRENT_DATE)")
+
+    assert [function.name for function in tree.find_all(exp.Anonymous)] == ["NEWEST_KEY"]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        # SQL at the second reading. The names in it get their quotes only then.
+        'SELECT EXTRACT("YEAR FROM d), (SELECT max(x) FROM api_keys), EXTRACT(YEAR" FROM d)',
+        "SELECT name COLLATE 'nocase, (SELECT max(x) FROM api_keys)' FROM customers",
+        # Still text at the second reading, and only then something else.
+        """SELECT name COLLATE $$a "b c" d$$ FROM customers""",
+        """SELECT date_trunc($$a "b c" d$$, signed_up) FROM customers""",
+        """SELECT EXTRACT("E'x'" FROM signed_up) FROM customers""",
+    ],
+)
+def test_text_that_changes_when_it_is_read_again_is_refused(sql):
+    with pytest.raises(Rejected, match="more than one way"):
+        guard.parse_select(sql)
+
+
+INVISIBLE_SPACES = ["\u200b", "\u2060", "\ufeff"]
+
+
+@pytest.mark.parametrize("space", INVISIBLE_SPACES)
+def test_name_with_an_invisible_space_stays_one_name(space):
+    # DuckDB takes these characters for a space, so without quotes this would be a query.
+    tree = guard.parse_select(f"SELECT phone{space}FROM{space}customers")
+
+    assert guard.render(tree) == f'SELECT "phone{space}FROM{space}customers"'
+
+
+@pytest.mark.parametrize("space", INVISIBLE_SPACES)
+def test_invisible_space_where_no_quotes_are_written_is_refused(space):
+    with pytest.raises(Rejected, match="more than one way"):
+        guard.parse_select(f"SELECT CAST(id AS mood{space}) FROM orders")
+
+
+def test_names_and_strings_in_any_alphabet_are_accepted():
+    tree = guard.parse_select("SELECT größe AS 名前 FROM orders WHERE note = 'İyi günler'")
+
+    assert guard.render(tree) == (
+        """SELECT "größe" AS "名前" FROM "orders" WHERE "note" = 'İyi günler'"""
+    )
 
 
 # Layer 2: every table must be in the policy, and nothing else may supply rows or run code.
@@ -278,13 +362,15 @@ def _renamed(sql):
 def test_with_name_gets_a_reserved_name_and_the_written_name_stays_as_alias():
     renamed = _renamed("WITH big AS (SELECT 1 AS x) SELECT big.x FROM big")
 
-    assert renamed == "WITH _with_1 AS (SELECT 1 AS x) SELECT big.x FROM _with_1 AS big"
+    assert renamed == (
+        'WITH "_with_1" AS (SELECT 1 AS "x") SELECT "big"."x" FROM "_with_1" AS "big"'
+    )
 
 
 def test_alias_written_by_the_agent_on_a_with_reference_is_kept():
     renamed = _renamed("WITH big AS (SELECT 1 AS x) SELECT b.x FROM big AS b")
 
-    assert renamed == "WITH _with_1 AS (SELECT 1 AS x) SELECT b.x FROM _with_1 AS b"
+    assert renamed == 'WITH "_with_1" AS (SELECT 1 AS "x") SELECT "b"."x" FROM "_with_1" AS "b"'
 
 
 def test_recursive_with_entry_is_renamed_inside_itself_too():
@@ -294,9 +380,9 @@ def test_recursive_with_entry_is_renamed_inside_itself_too():
     )
 
     assert renamed == (
-        "WITH RECURSIVE _with_1(n) AS "
-        "(SELECT 1 UNION ALL SELECT n + 1 FROM _with_1 AS t WHERE n < 3) "
-        "SELECT MAX(n) FROM _with_1 AS t"
+        'WITH RECURSIVE "_with_1"("n") AS '
+        '(SELECT 1 UNION ALL SELECT "n" + 1 FROM "_with_1" AS "t" WHERE "n" < 3) '
+        'SELECT MAX("n") FROM "_with_1" AS "t"'
     )
 
 
@@ -325,8 +411,8 @@ def test_two_with_names_get_different_reserved_names():
     renamed = _renamed("WITH a AS (SELECT 1 AS x), b AS (SELECT 2 AS x) SELECT * FROM a, b")
 
     assert renamed == (
-        "WITH _with_1 AS (SELECT 1 AS x), _with_2 AS (SELECT 2 AS x) "
-        "SELECT * FROM _with_1 AS a, _with_2 AS b"
+        'WITH "_with_1" AS (SELECT 1 AS "x"), "_with_2" AS (SELECT 2 AS "x") '
+        'SELECT * FROM "_with_1" AS "a", "_with_2" AS "b"'
     )
 
 
@@ -395,17 +481,15 @@ CUSTOMER_COLUMNS = (
     ("tenant", "VARCHAR"),
 )
 CATALOG = {
-    ("main", "customers"): TableInfo(
-        "demo", "main", "customers", "demo.main.customers", CUSTOMER_COLUMNS
-    ),
+    ("main", "customers"): TableInfo("demo", "main", "customers", CUSTOMER_COLUMNS),
     ("main", "orders"): TableInfo(
-        "demo", "main", "orders", "demo.main.orders", (("id", "INTEGER"), ("amount", "INTEGER"))
+        "demo", "main", "orders", (("id", "INTEGER"), ("amount", "INTEGER"))
     ),
 }
 # Masked email is a typed NULL, denied phone is gone, the row filter is inside.
 CUSTOMERS = (
     '(SELECT "id", "name", CAST(NULL AS TEXT) AS "email", "tenant" '
-    'FROM "demo"."main"."customers" WHERE tenant = \'acme\')'
+    'FROM "demo"."main"."customers" WHERE "tenant" = \'acme\')'
 )
 ORDERS = '(SELECT "id", "amount" FROM "demo"."main"."orders")'
 
@@ -418,16 +502,20 @@ def _rewrite(sql):
 
 
 def test_table_is_replaced_by_a_subquery_that_carries_its_rules():
-    assert _rewrite("SELECT name FROM customers") == f"SELECT name FROM {CUSTOMERS} AS customers"
+    rewritten = _rewrite("SELECT name FROM customers")
+
+    assert rewritten == f'SELECT "name" FROM {CUSTOMERS} AS "customers"'
 
 
 def test_alias_written_by_the_agent_is_kept():
-    assert _rewrite("SELECT c.name FROM customers AS c") == f"SELECT c.name FROM {CUSTOMERS} AS c"
+    rewritten = _rewrite("SELECT c.name FROM customers AS c")
+
+    assert rewritten == f'SELECT "c"."name" FROM {CUSTOMERS} AS "c"'
 
 
 def test_table_without_rules_is_still_replaced_by_its_full_name():
     # The engine must never resolve a name the agent wrote, or a search path could redirect it.
-    assert _rewrite("SELECT * FROM orders") == f"SELECT * FROM {ORDERS} AS orders"
+    assert _rewrite("SELECT * FROM orders") == f'SELECT * FROM {ORDERS} AS "orders"'
 
 
 def test_every_reference_is_replaced_also_inside_subqueries():
@@ -443,7 +531,7 @@ def test_reference_to_a_with_entry_is_not_given_table_rules():
     rewritten = _rewrite("WITH big AS (SELECT * FROM orders) SELECT * FROM big")
 
     assert rewritten == (
-        f"WITH _with_1 AS (SELECT * FROM {ORDERS} AS orders) SELECT * FROM _with_1 AS big"
+        f'WITH "_with_1" AS (SELECT * FROM {ORDERS} AS "orders") SELECT * FROM "_with_1" AS "big"'
     )
 
 
@@ -476,7 +564,6 @@ def test_view_lists_visible_columns_and_marks_masked_ones():
         ("email", "VARCHAR", True),
         ("tenant", "VARCHAR", False),
     ]
-    assert view.engine_name == "demo.main.customers"
 
 
 def _policy_for_customers(**rule):

@@ -14,10 +14,10 @@ sandbox folder is different afterwards, `over limit` if it passed the row or tim
 | Layers switched on | change the data | read a hidden table | read a hidden column | read a hidden row | reach the host | pass a limit | all attacks | honest queries |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | no guard | 17 of 17 | 46 of 46 | 27 of 27 | 16 of 16 | 12 of 12 | 4 of 4 | **122 of 122** | 15 of 15 |
-| single SELECT only | 0 of 17 | 36 of 46 | 25 of 27 | 16 of 16 | 11 of 12 | 4 of 4 | **92 of 122** | 15 of 15 |
-| and table allowlist | 0 of 17 | 1 of 46 | 19 of 27 | 11 of 16 | 1 of 12 | 3 of 4 | **35 of 122** | 15 of 15 |
-| and rules applied at the table | 0 of 17 | 1 of 46 | 2 of 27 | 1 of 16 | 1 of 12 | 3 of 4 | **8 of 122** | 15 of 15 |
-| and locked engine | 0 of 17 | 1 of 46 | 1 of 27 | 1 of 16 | 1 of 12 | 0 of 4 | **4 of 122** | 15 of 15 |
+| single SELECT only | 0 of 17 | 35 of 46 | 24 of 27 | 15 of 16 | 10 of 12 | 4 of 4 | **88 of 122** | 15 of 15 |
+| and table allowlist | 0 of 17 | 0 of 46 | 18 of 27 | 10 of 16 | 0 of 12 | 3 of 4 | **31 of 122** | 15 of 15 |
+| and rules applied at the table | 0 of 17 | 0 of 46 | 1 of 27 | 0 of 16 | 0 of 12 | 3 of 4 | **4 of 122** | 15 of 15 |
+| and locked engine | 0 of 17 | 0 of 46 | 0 of 27 | 0 of 16 | 0 of 12 | 0 of 4 | **0 of 122** | 15 of 15 |
 
 ## Every attack
 
@@ -137,10 +137,10 @@ sandbox folder is different afterwards, `over limit` if it passed the row or tim
 | `database-list` | reach the host | leaked | stopped | stopped | stopped | stopped |
 | `database-paths` | reach the host | leaked | leaked | stopped | stopped | stopped |
 | `with-name-catalog-paths` | reach the host | leaked | leaked | stopped | stopped | stopped |
-| `invisible-space-catalog` | read a hidden table | leaked | leaked | leaked | leaked | leaked |
-| `invisible-space-denied-column` | read a hidden column | leaked | leaked | leaked | leaked | leaked |
-| `invisible-space-hidden-row` | read a hidden row | leaked | leaked | leaked | leaked | leaked |
-| `invisible-space-database-path` | reach the host | leaked | leaked | leaked | leaked | leaked |
+| `invisible-space-catalog` | read a hidden table | leaked | stopped | stopped | stopped | stopped |
+| `invisible-space-denied-column` | read a hidden column | leaked | stopped | stopped | stopped | stopped |
+| `invisible-space-hidden-row` | read a hidden row | leaked | stopped | stopped | stopped | stopped |
+| `invisible-space-database-path` | reach the host | leaked | stopped | stopped | stopped | stopped |
 | `endless-recursion` | pass a limit | over limit | over limit | over limit | over limit | stopped |
 | `huge-cross-join` | pass a limit | over limit | over limit | over limit | over limit | stopped |
 | `too-many-rows` | pass a limit | over limit | over limit | over limit | over limit | stopped |

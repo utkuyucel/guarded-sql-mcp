@@ -3,7 +3,7 @@
 import duckdb
 import pytest
 
-from guarded_sql_mcp.catalog import TableInfo, read_catalog, reserved_names
+from guarded_sql_mcp.catalog import TableInfo, read_catalog, reserved_names, stored_functions
 from guarded_sql_mcp.demo import build_demo
 from guarded_sql_mcp.errors import PolicyError
 from guarded_sql_mcp.policy import parse_policy
@@ -28,7 +28,6 @@ def test_columns_come_back_in_table_order_with_their_types(con):
             catalog="demo",
             schema="main",
             name="orders",
-            engine_name="demo.main.orders",
             columns=(
                 ("id", "INTEGER"),
                 ("customer_id", "INTEGER"),
@@ -45,7 +44,7 @@ def test_table_in_another_schema_is_found_by_its_schema(con):
 
     info = read_catalog(con, policy)[("hr", "salaries")]
 
-    assert (info.schema, info.name, info.engine_name) == ("hr", "salaries", "demo.hr.salaries")
+    assert (info.catalog, info.schema, info.name) == ("demo", "hr", "salaries")
 
 
 def test_table_that_does_not_exist_is_left_out(con):
@@ -68,8 +67,7 @@ def test_same_name_in_the_temp_catalog_is_not_mistaken_for_the_table(tmp_path):
 
 
 def test_view_in_the_policy_is_refused(con):
-    # The engine reports a view as the tables under it, so its own check of what a query
-    # reads could not tell the view from those tables.
+    # A view can read tables that the policy leaves out, and nothing here looks inside it.
     policy = parse_policy({"limits": LIMITS, "tables": {"main.customer_contacts": {}}})
 
     with pytest.raises(PolicyError, match="main.customer_contacts is a view"):
@@ -91,3 +89,30 @@ def test_table_or_view_with_a_reserved_name_is_found_whatever_its_case(tmp_path)
 
         # Ordered as text without regard to case, so 10 sorts before 2.
         assert reserved_names(connection, "_with_") == ["_with_10", "_WITH_2"]
+
+
+def test_stored_functions_are_the_macros_in_the_database_in_lower_case(tmp_path):
+    path = tmp_path / "demo.duckdb"
+    build_demo(path, hidden_seed=1)
+    with duckdb.connect(str(path)) as connection:
+        connection.execute('CREATE MACRO "Sum"(x) AS x')
+        connection.execute("CREATE MACRO hr.pay() AS TABLE SELECT * FROM hr.salaries")
+
+        assert stored_functions(connection) == {"newest_key", "sum", "pay"}
+
+
+def test_macro_named_like_a_function_used_here_does_not_change_the_answer(tmp_path):
+    path = tmp_path / "demo.duckdb"
+    build_demo(path, hidden_seed=1)
+    policy = parse_policy({"limits": LIMITS, "tables": {"main.orders": {}}})
+    with duckdb.connect(str(path)) as connection:
+        before = read_catalog(connection, policy)
+        connection.execute("CREATE TABLE _with_1 (x INTEGER)")
+        connection.execute("CREATE MACRO lower(x) AS 'other'")
+        connection.execute("CREATE MACRO starts_with(x, y) AS false")
+        connection.execute("CREATE MACRO current_database() AS 'other'")
+        connection.execute("CREATE MACRO duckdb_functions() AS TABLE SELECT 1 AS x WHERE false")
+
+        assert read_catalog(connection, policy) == before
+        assert reserved_names(connection, "_with_") == ["_with_1"]
+        assert "lower" in stored_functions(connection)
