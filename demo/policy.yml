@@ -1,4 +1,5 @@
-# What the agent may read. Anything not listed here does not exist for it.
+# What the agent may read. A table that is not listed here does not exist for it.
+# A column that is not named here is shown.
 limits:
   max_rows: 100
   timeout_seconds: 1

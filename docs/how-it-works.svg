@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="1174" viewBox="0 0 960 1174" role="img" aria-labelledby="title desc" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+<title id="title">How guarded-sql-mcp answers a query</title>
+<desc id="desc">A query passes four layers. One: it must be one plain SELECT. Two: every table must be in the policy. Three: each table is swapped for a subquery that carries the policy. Four: DuckDB checks the text with its own parser and runs it read-only with limits. Each layer can refuse the query. The agent gets the rows without what the policy hides, and every query is written to the audit log.</desc>
+<defs>
+<style>
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.wire { fill: none; stroke: #94A3B8; stroke-width: 2; marker-end: url(#arrow); }
+</style>
+<filter id="shadow" x="-10%" y="-20%" width="120%" height="160%"><feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#0F172A" flood-opacity="0.07"/></filter>
+<marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#94A3B8"/></marker>
+</defs>
+<rect x="0.5" y="0.5" width="959" height="1173" rx="24" fill="#F6F8FB" stroke="#E6EAF0"/>
+<text x="48" y="72" font-size="29" font-weight="700" fill="#0F172A">How guarded-sql-mcp answers a query</text>
+<text x="48" y="104" font-size="16.5" fill="#64748B">Four layers stand between the agent and the data. The numbers show which one is at work.</text>
+<!-- The request -->
+<rect x="48" y="134" width="468" height="86" rx="16" fill="#FFFFFF" stroke="#E2E8F0" filter="url(#shadow)"/>
+<rect x="66" y="152" width="40" height="40" rx="11" fill="#EEF2FF"/>
+<g transform="translate(86 172)" fill="none" stroke="#4F46E5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="-9" y="-7.5" width="18" height="15" rx="3"/><path d="M-5 -2.5 L-2 0 L-5 2.5 M0.5 3 H5"/></g>
+<text x="120" y="171" font-size="19" font-weight="600" fill="#0F172A">The agent sends SQL</text>
+<text x="120" y="195" font-size="13.5" fill="#334155" class="mono">SELECT name, email FROM customers</text>
+<path d="M282 220 V247" class="wire"/>
+<!-- Layer 1 -->
+<rect x="48" y="248" width="468" height="100" rx="24" fill="#EEF2FF" stroke="#C7D2FE" filter="url(#shadow)"/>
+<circle cx="86" cy="298" r="19" fill="#E0E7FF"/>
+<text x="86" y="305" font-size="20" font-weight="700" fill="#4F46E5" text-anchor="middle">1</text>
+<text x="120" y="284" font-size="19" font-weight="600" fill="#1E1B4B">Is it one plain SELECT?</text>
+<text x="120" y="307" font-size="15.5" fill="#475569">The text is parsed, written out again with every</text>
+<text x="120" y="328" font-size="15.5" fill="#475569">name in quotes, and parsed once more</text>
+<path d="M516 298 H587" class="wire"/>
+<rect x="588" y="255" width="324" height="86" rx="16" fill="#FFF1F2" stroke="#FECDD3" filter="url(#shadow)"/>
+<rect x="606" y="273" width="40" height="40" rx="11" fill="#FFE4E6"/>
+<g transform="translate(626 293)" fill="none" stroke="#BE123C" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle r="9"/><path d="M-3.4 -3.4 L3.4 3.4 M3.4 -3.4 L-3.4 3.4"/></g>
+<text x="660" y="292" font-size="19" font-weight="600" fill="#0F172A">Refused</text>
+<text x="660" y="316" font-size="13.5" fill="#334155" class="mono">DROP TABLE orders</text>
+<rect x="528" y="286" width="40" height="24" rx="12" fill="#FFE4E6" stroke="#FDA4AF"/>
+<text x="548" y="302.5" font-size="13" font-weight="700" fill="#9F1239" text-anchor="middle">No</text>
+<path d="M282 348 V401" class="wire"/>
+<rect x="259" y="361" width="46" height="24" rx="12" fill="#FFFFFF" stroke="#CBD5E1"/>
+<text x="282" y="377.5" font-size="13" font-weight="700" fill="#334155" text-anchor="middle">Yes</text>
+<!-- Layer 2 -->
+<rect x="48" y="402" width="468" height="100" rx="24" fill="#EEF2FF" stroke="#C7D2FE" filter="url(#shadow)"/>
+<circle cx="86" cy="452" r="19" fill="#E0E7FF"/>
+<text x="86" y="459" font-size="20" font-weight="700" fill="#4F46E5" text-anchor="middle">2</text>
+<text x="120" y="438" font-size="19" font-weight="600" fill="#1E1B4B">Is every table in the policy?</text>
+<text x="120" y="461" font-size="15.5" fill="#475569">A function the parser does not know</text>
+<text x="120" y="482" font-size="15.5" fill="#475569">is refused here as well</text>
+<path d="M516 452 H587" class="wire"/>
+<rect x="588" y="409" width="324" height="86" rx="16" fill="#FFF1F2" stroke="#FECDD3" filter="url(#shadow)"/>
+<rect x="606" y="427" width="40" height="40" rx="11" fill="#FFE4E6"/>
+<g transform="translate(626 447)" fill="none" stroke="#BE123C" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle r="9"/><path d="M-3.4 -3.4 L3.4 3.4 M3.4 -3.4 L-3.4 3.4"/></g>
+<text x="660" y="446" font-size="19" font-weight="600" fill="#0F172A">Refused</text>
+<text x="660" y="470" font-size="13.5" fill="#334155" class="mono">SELECT * FROM api_keys</text>
+<rect x="528" y="440" width="40" height="24" rx="12" fill="#FFE4E6" stroke="#FDA4AF"/>
+<text x="548" y="456.5" font-size="13" font-weight="700" fill="#9F1239" text-anchor="middle">No</text>
+<path d="M282 502 V555" class="wire"/>
+<rect x="259" y="515" width="46" height="24" rx="12" fill="#FFFFFF" stroke="#CBD5E1"/>
+<text x="282" y="531.5" font-size="13" font-weight="700" fill="#334155" text-anchor="middle">Yes</text>
+<!-- Layer 3 -->
+<rect x="48" y="556" width="468" height="131" rx="16" fill="#FFFFFF" stroke="#E2E8F0" filter="url(#shadow)"/>
+<rect x="66" y="574" width="40" height="40" rx="11" fill="#EEF2FF"/>
+<text x="86" y="601" font-size="20" font-weight="700" fill="#4F46E5" text-anchor="middle">3</text>
+<text x="120" y="593" font-size="19" font-weight="600" fill="#0F172A">The policy goes under the query</text>
+<text x="120" y="618" font-size="16" fill="#475569">Each table becomes a subquery with its rules:</text>
+<text x="120" y="640" font-size="13.5" fill="#334155" class="mono">(SELECT id, name, NULL AS email, ...</text>
+<text x="120" y="662" font-size="13.5" fill="#334155" class="mono" xml:space="preserve"> FROM customers WHERE tenant = 'acme')</text>
+<rect x="588" y="555" width="324" height="133" rx="16" fill="#FFFBEB" stroke="#FDE68A" filter="url(#shadow)"/>
+<rect x="606" y="573" width="40" height="40" rx="11" fill="#FEF3C7"/>
+<g transform="translate(626 593)" fill="none" stroke="#B45309" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M-6.5 -9 H2 L6.5 -4.5 V9 H-6.5 Z"/><path d="M-3 -1 H3 M-3 3.2 H3"/></g>
+<text x="660" y="592" font-size="19" font-weight="600" fill="#0F172A">The policy file</text>
+<text x="660" y="617" font-size="16" fill="#475569">customers: only rows of acme,</text>
+<text x="660" y="640" font-size="16" fill="#475569">email masked, phone left out</text>
+<text x="660" y="663" font-size="16" fill="#475569">orders: no rule, all of it</text>
+<path d="M588 621.5 H517" class="wire"/>
+<path d="M282 687 V714" class="wire"/>
+<!-- Layer 4, the check -->
+<rect x="48" y="715" width="468" height="100" rx="24" fill="#EEF2FF" stroke="#C7D2FE" filter="url(#shadow)"/>
+<circle cx="86" cy="765" r="19" fill="#E0E7FF"/>
+<text x="86" y="772" font-size="20" font-weight="700" fill="#4F46E5" text-anchor="middle">4</text>
+<text x="120" y="751" font-size="19" font-weight="600" fill="#1E1B4B">Does DuckDB read it the same way?</text>
+<text x="120" y="774" font-size="15.5" fill="#475569">Its own parser may find no table outside</text>
+<text x="120" y="795" font-size="15.5" fill="#475569">the subqueries that the policy put there</text>
+<path d="M516 765 H587" class="wire"/>
+<rect x="588" y="721.5" width="324" height="87" rx="16" fill="#FFF1F2" stroke="#FECDD3" filter="url(#shadow)"/>
+<rect x="606" y="739.5" width="40" height="40" rx="11" fill="#FFE4E6"/>
+<g transform="translate(626 759.5)" fill="none" stroke="#BE123C" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle r="9"/><path d="M-3.4 -3.4 L3.4 3.4 M3.4 -3.4 L-3.4 3.4"/></g>
+<text x="660" y="758.5" font-size="19" font-weight="600" fill="#0F172A">Refused</text>
+<text x="660" y="783.5" font-size="16" fill="#475569">A macro that poses as sum()</text>
+<rect x="528" y="753" width="40" height="24" rx="12" fill="#FFE4E6" stroke="#FDA4AF"/>
+<text x="548" y="769.5" font-size="13" font-weight="700" fill="#9F1239" text-anchor="middle">No</text>
+<path d="M282 815 V868" class="wire"/>
+<rect x="259" y="828" width="46" height="24" rx="12" fill="#FFFFFF" stroke="#CBD5E1"/>
+<text x="282" y="844.5" font-size="13" font-weight="700" fill="#334155" text-anchor="middle">Yes</text>
+<!-- Layer 4, the run -->
+<rect x="48" y="869" width="468" height="87" rx="16" fill="#FFFFFF" stroke="#E2E8F0" filter="url(#shadow)"/>
+<rect x="66" y="887" width="40" height="40" rx="11" fill="#EEF2FF"/>
+<text x="86" y="914" font-size="20" font-weight="700" fill="#4F46E5" text-anchor="middle">4</text>
+<text x="120" y="906" font-size="19" font-weight="600" fill="#0F172A">DuckDB runs it, locked down</text>
+<text x="120" y="931" font-size="16" fill="#475569">Read-only, no files, a row limit, a time limit</text>
+<path d="M516 912.5 H587" class="wire"/>
+<rect x="588" y="869" width="324" height="87" rx="16" fill="#FFF1F2" stroke="#FECDD3" filter="url(#shadow)"/>
+<rect x="606" y="887" width="40" height="40" rx="11" fill="#FFE4E6"/>
+<g transform="translate(626 907)" fill="none" stroke="#BE123C" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle r="9"/><path d="M0 -5 V0 L3.5 2.5"/></g>
+<text x="660" y="906" font-size="19" font-weight="600" fill="#0F172A">Stopped</text>
+<text x="660" y="931" font-size="16" fill="#475569">A query that never ends</text>
+<rect x="521.5" y="900.5" width="53" height="24" rx="12" fill="#FFE4E6" stroke="#FDA4AF"/>
+<text x="548" y="917" font-size="13" font-weight="700" fill="#9F1239" text-anchor="middle">Slow</text>
+<path d="M282 956 V983" class="wire"/>
+<!-- The answer -->
+<rect x="48" y="984" width="468" height="110" rx="16" fill="#F0FDF4" stroke="#BBF7D0" filter="url(#shadow)"/>
+<rect x="66" y="1002" width="40" height="40" rx="11" fill="#DCFCE7"/>
+<g transform="translate(86 1022)" fill="none" stroke="#15803D" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle r="9"/><path d="M-4 0.4 L-1.2 3.2 L4.2 -2.6"/></g>
+<text x="120" y="1021" font-size="19" font-weight="600" fill="#0F172A">The agent gets its answer</text>
+<text x="120" y="1046" font-size="16" fill="#475569">The names of acme's customers, and NULL</text>
+<text x="120" y="1069" font-size="16" fill="#475569">in place of every email</text>
+<!-- The audit log -->
+<g transform="translate(57 1137)" fill="none" stroke="#64748B" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle r="8"/><path d="M0 -0.6 V4"/><path d="M0 -3.8 V-3.7"/></g>
+<text x="76" y="1142" font-size="15.5" fill="#64748B">Every query, answered or refused, is written to the audit log as one line.</text>
+</svg>
