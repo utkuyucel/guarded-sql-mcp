@@ -92,6 +92,16 @@ def test_rule_that_is_written_twice_is_an_error(tmp_path, tables):
         load_policy(path)
 
 
+@pytest.mark.parametrize("name", ["no", "007", "2024.10", "1_0", "~"])
+def test_name_that_yaml_does_not_read_as_text_is_an_error(tmp_path, name):
+    # YAML makes these False, 7, 2024.1, 10 and nothing. The rule could land on another column.
+    path = tmp_path / "policy.yml"
+    path.write_text(RULES + f"  main.customers:\n    columns:\n      {name}: mask\n")
+
+    with pytest.raises(PolicyError, match=f"put {name} on line 5 of the policy in quotes"):
+        load_policy(path)
+
+
 def test_rules_shared_with_a_yaml_merge_are_kept(tmp_path):
     path = tmp_path / "policy.yml"
     path.write_text(

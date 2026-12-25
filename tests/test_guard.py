@@ -491,7 +491,7 @@ CATALOG = {
 # Masked email is a typed NULL, denied phone is gone, the row filter is inside.
 CUSTOMERS = (
     '(SELECT "id", "name", CAST(NULL AS TEXT) AS "email", "tenant" '
-    'FROM "demo"."main"."customers" WHERE "tenant" = \'acme\')'
+    'FROM "demo"."main"."customers" WHERE (tenant = \'acme\'))'
 )
 ORDERS = '(SELECT "id", "amount" FROM "demo"."main"."orders")'
 
@@ -600,6 +600,32 @@ def test_rule_that_does_not_fit_the_table_is_a_policy_error(rule):
     # A misspelled column would otherwise leave the real column unmasked.
     with pytest.raises(PolicyError):
         guard.build_views(_policy_for_customers(**rule), CATALOG)
+
+
+def test_row_filter_reaches_the_engine_word_for_word():
+    # Written out by the parser, this column became the function of the same name.
+    policy = _policy_for_customers(row_filter="current_user <> 'boss'")
+
+    view = guard.build_views(policy, CATALOG)[("main", "customers")]
+
+    assert view.sql.endswith(""" WHERE (current_user <> 'boss')""")
+
+
+@pytest.mark.parametrize("comment", ["-- ours", "/* ours */"])
+def test_row_filter_with_a_sql_comment_is_a_policy_error(comment):
+    # YAML joins the lines of a long value, and "--" then drops every condition behind it.
+    policy = _policy_for_customers(row_filter=f"tenant = 'acme' {comment} AND id < 100")
+
+    with pytest.raises(PolicyError, match="SQL comment"):
+        guard.build_views(policy, CATALOG)
+
+
+@pytest.mark.parametrize("row_filter", ["describe = 'x'", "comment = 'x'"])
+def test_row_filter_that_reads_like_a_statement_gets_a_hint_about_quotes(row_filter):
+    policy = _policy_for_customers(row_filter=row_filter)
+
+    with pytest.raises(PolicyError, match="needs double quotes"):
+        guard.build_views(policy, CATALOG)
 
 
 def test_table_missing_from_the_database_is_a_policy_error():

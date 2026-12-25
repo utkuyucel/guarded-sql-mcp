@@ -250,13 +250,20 @@ def _row_filter(rule: TableRule) -> exp.Expression | None:
     if rule.row_filter is None:
         return None
     where = f"row_filter of {rule.schema}.{rule.name}"
+    hint = "a column named like a SQL word needs double quotes"
     try:
+        tokens = sqlglot.tokenize(rule.row_filter, dialect=DIALECT)
         condition = sqlglot.parse_one(rule.row_filter, dialect=DIALECT)
     except SqlglotError as error:
-        raise PolicyError(f"{where} is not valid SQL") from error
-    if condition.find(exp.Query) is not None:
-        raise PolicyError(f"{where} must be a condition on the table's own columns")
-    return condition
+        raise PolicyError(f"{where} is not valid SQL; {hint}") from error
+    if any(token.comments for token in tokens):
+        # YAML can join lines, and then "--" switches off every condition that comes after it.
+        raise PolicyError(f"{where} has a SQL comment; move it above the filter, with # in front")
+    if not isinstance(condition, exp.Condition) or condition.find(exp.Query) is not None:
+        raise PolicyError(f"{where} must be a condition on the table's own columns; {hint}")
+    # The parser only checks the filter. The engine gets it word for word, so its meaning cannot
+    # change on the way.
+    return exp.Var(this=f"({rule.row_filter})")
 
 
 def _view(rule: TableRule, info: TableInfo) -> TableView:

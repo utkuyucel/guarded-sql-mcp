@@ -128,15 +128,21 @@ def parse_policy(raw: object) -> Policy:
 
 
 class _Loader(yaml.SafeLoader):
-    """Refuses a key written twice. YAML keeps the last one and drops the first with its rules."""
+    """Refuses a key that is not text, and a key written twice.
+
+    YAML reads no, 007 and 2024.10 as other values, so the rule could land on another column. Of
+    a key that comes twice it keeps the last and drops the first with its rules.
+    """
 
     def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict:
         # Bring in what "<<" merges first, so that a merged rule cannot be dropped either.
         self.flatten_mapping(node)
         seen: set[str] = set()
         for key in (key for key, _ in node.value if isinstance(key, yaml.ScalarNode)):
+            line = key.start_mark.line + 1
+            if key.tag != "tag:yaml.org,2002:str":
+                raise PolicyError(f"put {key.value} on line {line} of the policy in quotes")
             if key.value in seen:
-                line = key.start_mark.line + 1
                 raise PolicyError(f"the policy has {key.value} twice, again on line {line}")
             seen.add(key.value)
         return super().construct_mapping(node, deep)
