@@ -187,12 +187,13 @@ def _start(*args: str) -> subprocess.CompletedProcess:
 def test_missing_database_file_stops_the_start_with_one_line(tmp_path):
     ended = _start("--db", str(tmp_path / "nope.duckdb"), "--policy", str(DEMO_POLICY))
 
-    assert ended.returncode == 2
-    assert "no database file" in ended.stderr and "Traceback" not in ended.stderr
+    assert ended.returncode == 1
+    assert "no database file" in ended.stderr
+    assert len(ended.stderr.splitlines()) == 1
     assert not (tmp_path / "nope.duckdb").exists()
 
 
-def test_database_in_a_folder_that_may_not_be_entered_stops_the_start(db, tmp_path):
+def test_database_in_a_folder_that_may_not_be_entered_stops_the_start_too(db, tmp_path):
     closed = tmp_path / "closed"
     closed.mkdir()
     db.rename(closed / "demo.duckdb")
@@ -205,19 +206,27 @@ def test_database_in_a_folder_that_may_not_be_entered_stops_the_start(db, tmp_pa
     finally:
         closed.chmod(0o700)
 
-    assert ended.returncode != 0
-    assert "Traceback" not in ended.stderr
+    assert ended.returncode == 1
+    assert len(ended.stderr.splitlines()) == 1
 
 
-def test_policy_that_does_not_fit_stops_the_start_with_one_line(db, tmp_path):
+@pytest.mark.parametrize(
+    ("tables", "reason"),
+    [
+        ("{main.nope: {}}", "main.nope is in the policy but not in the database"),
+        # The parser takes this for a statement, and has a warning of its own for that.
+        ("""{main.orders: {row_filter: "comment = 'x'"}}""", "needs double quotes"),
+    ],
+)
+def test_policy_that_does_not_fit_stops_the_start_with_one_line(db, tmp_path, tables, reason):
     policy = tmp_path / "policy.yml"
-    policy.write_text("limits: {max_rows: 10, timeout_seconds: 1}\ntables: {main.nope: {}}\n")
+    policy.write_text(f"limits: {{max_rows: 10, timeout_seconds: 1}}\ntables: {tables}\n")
 
     ended = _start("--db", str(db), "--policy", str(policy), "--audit-log", str(tmp_path / "a"))
 
     assert ended.returncode == 1
-    assert "main.nope is in the policy but not in the database" in ended.stderr
-    assert "Traceback" not in ended.stderr
+    assert reason in ended.stderr
+    assert len(ended.stderr.splitlines()) == 1
 
 
 @pytest.mark.parametrize(

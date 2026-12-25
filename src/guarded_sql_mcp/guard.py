@@ -214,9 +214,16 @@ def resolve_tables(tree: exp.Query, policy: Policy) -> list[TableRef]:
         raise Rejected(ODD_CLAUSE.format(clause="sample"))
     if not all(_is_plain_source(n.this) for n in tree.find_all(exp.From, exp.Join)):
         raise Rejected(ODD_SOURCE)
+    _name_columns(tree)
     reserved = _rename_with_names(tree, policy)
     resolved = [_resolve(table, policy, reserved) for table in list(tree.find_all(exp.Table))]
     return [ref for ref in resolved if ref is not None]
+
+
+# The engine looks names up among its built-in ones only, so in a filter these would say "system".
+_ASKS_WHERE_IT_RUNS = frozenset(
+    ("current_catalog", "current_database", "current_schemas", "in_search_path", "search_path")
+)
 
 
 @dataclass(frozen=True)
@@ -268,6 +275,11 @@ def _row_filter(rule: TableRule) -> exp.Expression | None:
         raise PolicyError(f"{where} has a SQL comment; move it above the filter, with # in front")
     if not isinstance(condition, exp.Condition) or condition.find(exp.Query) is not None:
         raise PolicyError(f"{where} must be a condition on the table's own columns; {hint}")
+    asked = {token.text.lower() for token in tokens} & _ASKS_WHERE_IT_RUNS
+    if asked:
+        raise PolicyError(
+            f"{where} uses {min(asked)}, which does not answer for this database here"
+        )
     # The parser only checks the filter. The engine gets it word for word, so its meaning cannot
     # change on the way.
     return exp.Var(this=f"({rule.row_filter})")
@@ -324,7 +336,8 @@ def _named(item: exp.Expression) -> exp.Expression:
 
 def _name_columns(tree: exp.Query) -> None:
     # DuckDB names a column without an alias after the SQL it runs. Once the tables are swapped,
-    # that SQL holds the policy, so such a column is named after the agent's own text first.
+    # that SQL holds the policy, so such a column gets its name from the agent's own text, and
+    # before the WITH names in it change.
     for select in list(tree.find_all(exp.Select)):
         select.set("expressions", [_named(item) for item in select.expressions])
 
@@ -335,7 +348,6 @@ def apply_views(tree: exp.Query, refs: list[TableRef], views: Mapping[TableKey, 
     Masks and filters sit under the agent's query, not on its result, so a function, a
     filter or a grouping on a hidden value has nothing to work with.
     """
-    _name_columns(tree)
     placed: set[int] = set()
     for ref in refs:
         alias = ref.node.args.get("alias") or exp.TableAlias(this=ref.node.this.copy())

@@ -39,6 +39,8 @@ READ_ALIKE = [
     "ts + INTERVAL '1 day 2 hours'",
     "ts + INTERVAL '30' MINUTE",
     "ts + INTERVAL 30 MINUTE",
+    "ts + INTERVAL '3' WEEKS",
+    "ts + INTERVAL 2 WEEKS",
     "ts + INTERVAL (n) DAYS",
     "ts + INTERVAL (n + 1) HOUR",
     "INTERVAL '1' YEAR + INTERVAL '2' MONTH",
@@ -84,6 +86,24 @@ def test_written_out_by_the_guard_it_has_the_same_answer(con, expression):
 
     assert not isinstance(plain, str), plain
     assert _answer(con, _guarded(sql)) == plain
+
+
+def test_word_after_an_interval_means_the_same_to_both(con):
+    # It is a unit or the name of the column. Read as the wrong one, three weeks are three seconds.
+    keywords = con.execute("SELECT keyword_name FROM duckdb_keywords()").fetchall()
+    short_forms = {unit.lower() for unit in DuckDB.VALID_INTERVAL_UNITS}
+    different = []
+    for word in sorted({word for (word,) in keywords} | short_forms):
+        as_unit = f"SELECT ts + INTERVAL 3 {word} AS x FROM t"
+        as_unit_or_name = f"SELECT ts + INTERVAL '3' {word} FROM t"
+        for sql in (as_unit, as_unit_or_name):
+            plain, guarded = _answer(con, sql), _guarded(sql)
+            # The parser does not take a word like DROP for a name. That is no wrong answer.
+            refused_name = sql == as_unit_or_name and guarded.startswith("refused")
+            if not isinstance(plain, str) and not refused_name and _answer(con, guarded) != plain:
+                different.append(sql)
+
+    assert different == []
 
 
 @pytest.mark.parametrize("expression", READ_DIFFERENTLY)

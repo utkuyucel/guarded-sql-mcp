@@ -79,7 +79,7 @@ def test_hidden_text_never_becomes_sql(con):
     assert [sql for sql in _with_hidden_text() if _became_sql(con, sql)] == []
 
 
-def test_without_the_second_reading_it_does_in_many_places(con, monkeypatch):
+def test_without_quotes_and_a_second_reading_it_does_in_many_places(con, monkeypatch):
     # The same queries against the guard as it once was, to show that the test above can fail.
     monkeypatch.setattr(guard, "_read_back", lambda tree: tree)
     unquoted = {"dialect": guard.DIALECT, "comments": False}

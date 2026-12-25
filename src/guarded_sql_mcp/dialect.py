@@ -10,6 +10,13 @@ from sqlglot import exp
 from sqlglot.dialects.duckdb import DuckDB
 from sqlglot.tokens import TokenType
 
+# The words DuckDB takes for a unit after INTERVAL '3'. sqlglot has another list: it leaves out
+# WEEKS, and it takes a D for days, which is the name of the column to DuckDB.
+_TIMES = ("MICROSECOND", "MILLISECOND", "SECOND", "MINUTE", "HOUR")
+_DATES = ("DAY", "WEEK", "MONTH", "QUARTER", "YEAR", "DECADE")
+_LONG_TIMES = ("CENTURY", "CENTURIES", "MILLENNIUM", "MILLENNIA")
+_INTERVAL_UNITS = frozenset((*_LONG_TIMES, *(u + s for u in _TIMES + _DATES for s in ("", "S"))))
+
 
 class _Parser(DuckDB.Parser):
     # "->" is always JSON access. DuckDB 2 writes a lambda as "lambda x: x + 1".
@@ -31,11 +38,11 @@ class _Parser(DuckDB.Parser):
         # 30 seconds to DuckDB.
         if not isinstance(this, exp.Literal):
             return super()._parse_interval_span(this, parse_function_unit)
-        word = "" if self._curr is None else self._curr.text.upper()
-        has_unit = word in self.dialect.VALID_INTERVAL_UNITS
+        has_unit = self._curr is not None and self._curr.text.upper() in _INTERVAL_UNITS
         unit = self._parse_var(any_token=True, upper=True) if has_unit else None
         return exp.Interval(this=this, unit=unit)
 
 
 DIALECT = DuckDB()
 DIALECT.parser_class = _Parser
+DIALECT.VALID_INTERVAL_UNITS = _INTERVAL_UNITS

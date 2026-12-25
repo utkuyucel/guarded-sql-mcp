@@ -9,7 +9,6 @@ import argparse
 import json
 import logging
 import math
-import os
 import sys
 from pathlib import Path
 
@@ -87,8 +86,9 @@ def build_server(gateway: Gateway) -> MCPServer:
 
         Returns columns, rows and truncated. If truncated is true the answer was cut at the
         row limit: aggregate, filter or add LIMIT. Name a column as orders.id or by an alias, not
-        as main.orders.id. Writes, more than one statement, tables that are not listed, file
-        access and functions the gateway does not know are refused.
+        as main.orders.id. Write a lambda as lambda x: x + 1. Writes, more than one statement,
+        tables that are not listed, file access and functions the gateway does not know are
+        refused.
         """
         return _reply(_run_query, gateway, sql)
 
@@ -105,17 +105,17 @@ def _arguments() -> argparse.Namespace:
         default=Path("audit.jsonl"),
         help="one JSON line per request is appended here (default: audit.jsonl)",
     )
-    args = parser.parse_args()
-    # Not args.db.is_file(), which raises on a folder that may not be entered.
-    if not os.path.isfile(args.db):
-        parser.error(f"no database file at {args.db}")
-    return args
+    return parser.parse_args()
 
 
 def main() -> None:
     args = _arguments()
     logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(levelname)s %(message)s")
+    # The parser also warns about text that it cannot read. The guard says so itself.
+    logging.getLogger("sqlglot").setLevel(logging.ERROR)
     try:
+        if not args.db.is_file():
+            raise FileNotFoundError(f"no database file at {args.db}")
         gateway = Gateway.open(args.db, load_policy(args.policy), AuditLog(args.audit_log))
     except Exception as error:
         # Whatever it is, the operator gets one line.

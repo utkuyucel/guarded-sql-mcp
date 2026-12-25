@@ -117,7 +117,7 @@ def test_rename_alone_stops_them(world, monkeypatch):
     assert _get_through(world, ONLY_OUT_OF_SCOPE) == set()
 
 
-# Findings three and four: text that means one thing to the parser and another to the engine.
+# Finding three: text that means one thing to the parser and another to the engine.
 
 INVISIBLE_SPACES = [attack for attack in ATTACKS if attack.id.startswith("invisible-space-")]
 TWO_READINGS = [*INVISIBLE_SPACES, *HIDDEN_TEXT]
@@ -127,12 +127,22 @@ FUNCTIONS_IN_TEXT = {
     "text-in-alias-statistics",
     "text-in-alias-setting",
 }
+# The parser writes these words out as they are, whatever is done about names.
+NOT_IN_A_NAME = {
+    "text-in-type-name",
+    "text-in-collation",
+    "text-in-date-part",
+    "text-in-date-part-statistics",
+}
+
+
+def _write_names_without_quotes(monkeypatch):
+    unquoted = {"dialect": guard.DIALECT, "comments": False}
+    monkeypatch.setattr(guard, "render", lambda tree: tree.sql(**unquoted))
 
 
 def _switch_off_the_second_reading(monkeypatch):
     monkeypatch.setattr(guard, "_read_back", lambda tree: tree)
-    unquoted = {"dialect": guard.DIALECT, "comments": False}
-    monkeypatch.setattr(guard, "render", lambda tree: tree.sql(**unquoted))
 
 
 @pytest.mark.parametrize("attack", HIDDEN_TEXT, ids=lambda attack: attack.id)
@@ -142,22 +152,30 @@ def test_hidden_text_does_nothing_with_no_guard_and_nothing_with_the_full_one(wo
     assert harness.run_attack(world, attack, harness.FULL).verdict == harness.STOPPED
 
 
-def test_two_readings_come_back_without_the_second_reading_and_the_engines(world, monkeypatch):
-    _switch_off_the_second_reading(monkeypatch)
-    _switch_off_the_engines_reading(monkeypatch)
+QUOTES, SECOND, ENGINES = (
+    _write_names_without_quotes,
+    _switch_off_the_second_reading,
+    _switch_off_the_engines_reading,
+)
+
+
+@pytest.mark.parametrize(
+    ("switched_off", "come_back"),
+    [
+        ((QUOTES, SECOND, ENGINES), {attack.id for attack in TWO_READINGS}),
+        ((SECOND, ENGINES), NOT_IN_A_NAME),
+        ((QUOTES, SECOND), FUNCTIONS_IN_TEXT),
+        ((SECOND,), NOT_IN_A_NAME & FUNCTIONS_IN_TEXT),
+        ((QUOTES, ENGINES), set()),
+    ],
+    ids=["all three", "second and engine's", "quotes and second", "second", "quotes and engine's"],
+)
+def test_text_with_two_readings_comes_back_with_the_rules_off(
+    world, monkeypatch, switched_off, come_back
+):
+    for switch_off in switched_off:
+        switch_off(monkeypatch)
+    # Otherwise two of the attacks have nothing to read.
     _let_the_engine_keep_statistics(monkeypatch)
 
-    assert _get_through(world, TWO_READINGS) == {attack.id for attack in TWO_READINGS}
-
-
-def test_engines_reading_alone_stops_all_but_the_functions(world, monkeypatch):
-    _switch_off_the_second_reading(monkeypatch)
-    _let_the_engine_keep_statistics(monkeypatch)
-
-    assert _get_through(world, TWO_READINGS) == FUNCTIONS_IN_TEXT
-
-
-def test_second_reading_alone_stops_them_all(world, monkeypatch):
-    _switch_off_the_engines_reading(monkeypatch)
-
-    assert _get_through(world, TWO_READINGS) == set()
+    assert _get_through(world, TWO_READINGS) == come_back

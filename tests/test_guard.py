@@ -653,6 +653,25 @@ def test_row_filter_with_a_sql_comment_is_a_policy_error(comment):
         guard.build_views(policy, CATALOG)
 
 
+@pytest.mark.parametrize(
+    "asks",
+    [
+        "current_database() <> 'prod'",
+        "Current_Catalog <> 'prod'",
+        "in_search_path('prod', 'main')",
+        "len(current_schemas(true)) > 4",
+        "current_setting('search_path') <> ''",
+    ],
+)
+def test_row_filter_that_asks_where_it_runs_is_a_policy_error(asks):
+    # The engine looks names up among its built-in ones only, so the answer is not about this
+    # database, and a filter that relies on it could show hidden rows.
+    policy = _policy_for_customers(row_filter=f"tenant = 'acme' OR {asks}")
+
+    with pytest.raises(PolicyError, match="does not answer for this database"):
+        guard.build_views(policy, CATALOG)
+
+
 @pytest.mark.parametrize("row_filter", ["describe = 'x'", "comment = 'x'"])
 def test_row_filter_that_reads_like_a_statement_gets_a_hint_about_quotes(row_filter):
     policy = _policy_for_customers(row_filter=row_filter)

@@ -44,9 +44,11 @@ _LOCKDOWN = (
 _BUILT_INS_ONLY = "SET search_path = 'system.main'"
 # What rows can come from in the engine's syntax tree, besides subqueries, joins and VALUES.
 _SOURCES = ("BASE_TABLE", "TABLE_FUNCTION", "SHOW_REF", "PIVOT")
-# Raised before any row is read, and their first line names only what the query itself wrote.
-# Every other engine error can quote a value from the data, so only its type is passed on.
+# Raised before any row is read, and their first line is about the text of the query. Every other
+# engine error can quote a value from the data, so only its type is passed on.
 _SAFE_TO_SHOW = (duckdb.BinderException, duckdb.ParserException)
+# Unless that line quotes a whole subquery. In the text that runs, it holds the policy.
+_QUOTED_SUBQUERY = "(SELECT "
 
 
 @dataclass(frozen=True)
@@ -169,6 +171,7 @@ class Engine:
             return QueryFailed(
                 f"the query ran longer than {seconds:g} {unit} and was stopped", detail
             )
-        if isinstance(error, _SAFE_TO_SHOW):
-            return QueryFailed(detail.splitlines()[0], detail)
+        first_line = detail.splitlines()[0]
+        if isinstance(error, _SAFE_TO_SHOW) and _QUOTED_SUBQUERY not in first_line:
+            return QueryFailed(first_line, detail)
         return QueryFailed(f"the query failed while running ({type(error).__name__})", detail)
