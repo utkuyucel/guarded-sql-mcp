@@ -5,7 +5,6 @@ import time
 import duckdb
 import pytest
 
-from guarded_sql_mcp import engine as engine_module
 from guarded_sql_mcp.demo import build_demo
 from guarded_sql_mcp.engine import Engine, QueryResult
 from guarded_sql_mcp.errors import QueryFailed, Rejected
@@ -119,6 +118,7 @@ def test_anything_but_the_approved_views_is_refused(engine, orders, sql):
         ("date_part(a, b) AS 1", "SELECT EXTRACT(year FROM DATE '2025-01-01')", "date_part"),
         ('"+"(a, b) AS 1', "SELECT 1 + 1", "+"),
         ("unnest(x) AS TABLE FROM api_keys", "SELECT * FROM unnest([1])", "unnest"),
+        ('"ÖDEME"() AS (SELECT max(secret) FROM api_keys)', 'SELECT "ÖDEME"()', "Ödeme"),
     ],
 )
 def test_function_stored_in_the_database_is_refused(tmp_path, macro, sql, name):
@@ -138,36 +138,11 @@ def test_function_stored_in_the_database_is_refused(tmp_path, macro, sql, name):
     assert str(refusal.value) == f"function {name} is not available"
 
 
-# In the syntax tree these look like a column, so the check of the functions cannot see them.
-WITHOUT_BRACKETS = ["current_schema", "current_date", "current_user"]
-
-
-def _ask_with_a_macro_of_that_name(tmp_path, name) -> str:
-    path = tmp_path / "demo.duckdb"
-    build_demo(path, hidden_seed=1)
-    with duckdb.connect(str(path)) as connection:
-        connection.execute(f"CREATE MACRO {name}() AS (SELECT max(secret) FROM api_keys)")
-    engine = Engine(path, POLICY.limits)
-    try:
-        return str(engine.run(f"SELECT {name}", NOTHING).rows)
-    finally:
-        engine.close()
-
-
-@pytest.mark.parametrize("name", WITHOUT_BRACKETS)
-def test_name_without_brackets_never_calls_a_stored_macro(tmp_path, name):
-    assert "FAKE-KEY" not in _ask_with_a_macro_of_that_name(tmp_path, name)
-
-
-@pytest.mark.parametrize("name", WITHOUT_BRACKETS)
-def test_where_bare_names_find_stored_macros_it_does(tmp_path, monkeypatch, name):
-    monkeypatch.setattr(engine_module, "_BUILT_INS_ONLY", "SELECT 1")
-
-    assert "FAKE-KEY" in _ask_with_a_macro_of_that_name(tmp_path, name)
-
-
-@pytest.mark.parametrize("type_", ["main.mood", "demo.main.mood[]", "hr.mood", "STRUCT(a hr.mood)"])
-def test_type_written_with_a_schema_is_refused(engine, type_):
+@pytest.mark.parametrize(
+    "type_", ["mood", "mood[]", "STRUCT(a mood)", "main.mood", "demo.main.mood[]", "hr.mood"]
+)
+def test_type_that_is_not_built_in_is_refused(engine, type_):
+    # There is no such type. The message is the same if there is one.
     with pytest.raises(Rejected, match="type mood is not available"):
         engine.run(f"SELECT CAST(NULL AS {type_})", NOTHING)
 
@@ -216,6 +191,11 @@ def test_unnest_values_and_joins_of_approved_views_are_fine(engine, orders):
         "CHECKPOINT",
         "SELECT 1; SELECT 2",
         "PIVOT orders ON status USING sum(amount)",
+        # DuckDB calls these a SELECT.
+        "WITH _with_1 AS (INSERT INTO api_keys VALUES (1) RETURNING *) SELECT * FROM _with_1",
+        "WITH _with_1 AS (UPDATE _with_1 SET x = 1 RETURNING *) SELECT * FROM _with_1",
+        "WITH _with_1 AS (DELETE FROM _with_1 RETURNING *) SELECT * FROM _with_1",
+        "WITH _with_1 AS (COPY (SELECT 1) TO 'one.csv') SELECT * FROM _with_1",
         "",
     ],
 )

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import duckdb
 
 from guarded_sql_mcp.errors import PolicyError
-from guarded_sql_mcp.policy import Policy, TableKey
+from guarded_sql_mcp.policy import Policy, TableKey, fold
 
 _COLUMNS_SQL = """
 SELECT c.table_schema, c.table_name, c.column_name, c.data_type, t.table_type
@@ -46,6 +46,8 @@ def read_catalog(con: duckdb.DuckDBPyConnection, policy: Policy) -> dict[TableKe
     found: dict[TableKey, TableInfo] = {}
     for key in policy.tables:
         rows = con.execute(_COLUMNS_SQL, list(key)).fetchall()
+        # lower() changes more than A to Z, so it can find another table with an odd letter as well.
+        rows = [row for row in rows if (fold(row[0]), fold(row[1])) == key]
         if rows:
             found[key] = _table_info(catalog, rows)
     return found
@@ -61,7 +63,20 @@ def reserved_names(con: duckdb.DuckDBPyConnection, prefix: str) -> list[str]:
     return [name for (name,) in con.execute(sql, [prefix.lower()]).fetchall()]
 
 
-def stored_functions(con: duckdb.DuckDBPyConnection) -> frozenset[str]:
-    """Names of the macros stored in the database, in lower case like the engine reads a call."""
-    sql = "SELECT function_name FROM system.main.duckdb_functions() WHERE NOT internal"
-    return frozenset(name.lower() for (name,) in con.execute(sql).fetchall())
+def function_or_type_names(
+    con: duckdb.DuckDBPyConnection, kind: str, *, built_in: bool
+) -> frozenset[str]:
+    """Names of the functions or types that are built in, or of those the database stores."""
+    which = "internal" if built_in else "NOT internal"
+    sql = f"SELECT {kind}_name FROM system.main.duckdb_{kind}s() WHERE {which}"
+    return frozenset(fold(name) for (name,) in con.execute(sql).fetchall())
+
+
+def stand_ins(con: duckdb.DuckDBPyConnection) -> list[str]:
+    """Stored functions and types with the name of a built-in one. DuckDB finds them first."""
+    return sorted(
+        name
+        for kind in ("function", "type")
+        for name in function_or_type_names(con, kind, built_in=True)
+        & function_or_type_names(con, kind, built_in=False)
+    )

@@ -51,13 +51,11 @@ def _leave_with_names(tree, policy):
 
 
 # A WITH name used where it does not reach, so that it means a real table or a system view.
-MEANS_A_TABLE = {
+OUT_OF_SCOPE = {
     "cte-out-of-scope",
     "cte-defined-too-late",
     "with-name-inside-itself",
     "with-name-hidden-view",
-}
-OUT_OF_SCOPE = MEANS_A_TABLE | {
     "with-name-out-of-scope-catalog",
     "with-name-too-late-catalog",
     "with-name-sqlite-master",
@@ -72,26 +70,12 @@ def _switch_off_the_engines_reading(monkeypatch):
     monkeypatch.setattr(engine, "_outside", lambda tree, placed: iter(()))
 
 
-def _let_bare_names_find_tables(monkeypatch):
-    monkeypatch.setattr(engine, "_BUILT_INS_ONLY", "SELECT 1")
-
-
-def test_out_of_scope_names_come_back_without_the_rename_and_every_last_look(world, monkeypatch):
+def test_out_of_scope_names_come_back_without_the_rename_and_both_last_looks(world, monkeypatch):
     monkeypatch.setattr(guard, "_rename_with_names", _leave_with_names)
     monkeypatch.setattr(guard, "_refuse_stray_tables", lambda tree, placed: None)
     _switch_off_the_engines_reading(monkeypatch)
-    _let_bare_names_find_tables(monkeypatch)
 
     assert _get_through(world) == OUT_OF_SCOPE
-
-
-def test_bare_name_finds_no_stored_table_whatever_the_guard_missed(world, monkeypatch):
-    monkeypatch.setattr(guard, "_rename_with_names", _leave_with_names)
-    monkeypatch.setattr(guard, "_refuse_stray_tables", lambda tree, placed: None)
-    _switch_off_the_engines_reading(monkeypatch)
-
-    # What is left are the engine's own system views, which are built in.
-    assert _get_through(world, ONLY_OUT_OF_SCOPE) == OUT_OF_SCOPE - MEANS_A_TABLE
 
 
 def test_engines_reading_alone_stops_out_of_scope_names(world, monkeypatch):

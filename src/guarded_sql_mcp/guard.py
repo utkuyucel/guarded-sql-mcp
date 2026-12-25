@@ -17,7 +17,7 @@ from sqlglot.errors import ErrorLevel, SqlglotError
 
 from guarded_sql_mcp.dialect import DIALECT
 from guarded_sql_mcp.errors import PolicyError, Rejected
-from guarded_sql_mcp.policy import Policy, TableKey, TableRule
+from guarded_sql_mcp.policy import Policy, TableKey, TableRule, fold
 
 if TYPE_CHECKING:
     from guarded_sql_mcp.catalog import TableInfo
@@ -41,6 +41,7 @@ NOT_AVAILABLE = "{kind} {name} is not available"
 ODD_SOURCE = "FROM accepts tables, subqueries, VALUES and UNNEST only"
 ODD_CLAUSE = "this table clause is not supported: {clause}"
 WITH_CLASH = "a WITH name may not be the name of a table: {name}"
+NO_DISTANCES = "distances between lists are not available"
 UNSAFE_REWRITE = "the query could not be rewritten safely"
 
 # Statements and parameters that can sit inside something that starts with SELECT.
@@ -56,6 +57,9 @@ _NOT_A_QUERY = (
     exp.Placeholder,
     exp.Parameter,
 )
+# These fail on a NULL in a list, also in a row that the row filter has removed already.
+_FAIL_ON_HIDDEN_ROWS = (exp.CosineDistance, exp.Distance, exp.EuclideanDistance)
+_LINE_BREAKS = str.maketrans("\t\n\r", "   ")
 
 
 def _depth(tree: exp.Query) -> int:
@@ -101,7 +105,7 @@ def render(tree: exp.Query) -> str:
     except RecursionError as error:
         raise Rejected(TOO_DEEP) from error
     except Exception as error:
-        # sqlglot has no one error for this. A JSON path with ".." is a ValueError, for example.
+        # sqlglot has no one error for this. DATETIME(day) is an AttributeError, for example.
         raise Rejected(UNSAFE_REWRITE) from error
 
 
@@ -145,6 +149,8 @@ def _refuse_unknown_functions(tree: exp.Query) -> None:
     if tree.find(exp.FromJson) is not None:
         # It takes the name of a type as text, where no check would see a stored one.
         raise Rejected(NOT_AVAILABLE.format(kind="function", name="from_json"))
+    if tree.find(*_FAIL_ON_HIDDEN_ROWS) is not None:
+        raise Rejected(NO_DISTANCES)
     unknown = next(tree.find_all(exp.Anonymous), None)
     if unknown is not None:
         raise Rejected(NOT_AVAILABLE.format(kind="function", name=unknown.name.lower()))
@@ -168,13 +174,13 @@ def _rename_with_names(tree: exp.Query, policy: Policy) -> dict[str, str]:
     a real table or system view. The guard does not work scope out. After this it does not
     have to: a reference that is out of scope points at a name that does not exist.
     """
-    names = sorted({cte.alias.lower() for cte in tree.find_all(exp.CTE)})
+    names = sorted({fold(cte.alias) for cte in tree.find_all(exp.CTE)})
     clash = [name for name in names if name in {table for _, table in policy.tables}]
     if clash:
         raise Rejected(WITH_CLASH.format(name=clash[0]))
     reserved = {name: f"{WITH_PREFIX}{number}" for number, name in enumerate(names, 1)}
     for cte in tree.find_all(exp.CTE):
-        cte.args["alias"].set("this", exp.to_identifier(reserved[cte.alias.lower()]))
+        cte.args["alias"].set("this", exp.to_identifier(reserved[fold(cte.alias)]))
     return reserved
 
 
@@ -191,11 +197,11 @@ def _resolve(table: exp.Table, policy: Policy, reserved: Mapping[str, str]) -> T
     extra = [k for k, v in table.args.items() if v and k not in ("this", "db", "catalog", "alias")]
     if extra:
         raise Rejected(ODD_CLAUSE.format(clause=extra[0]))
-    name = table.name.lower()
+    name = fold(table.name)
     if not (table.db or table.catalog) and name in reserved:
         _point_at_with_entry(table, reserved[name])
         return None
-    key = ((table.db or DEFAULT_SCHEMA).lower(), name)
+    key = (fold(table.db or DEFAULT_SCHEMA), name)
     if table.catalog or key not in policy.tables:
         written = ".".join(part for part in (table.catalog, table.db, table.name) if part)
         raise Rejected(NOT_AVAILABLE.format(kind="table", name=written))
@@ -218,12 +224,6 @@ def resolve_tables(tree: exp.Query, policy: Policy) -> list[TableRef]:
     reserved = _rename_with_names(tree, policy)
     resolved = [_resolve(table, policy, reserved) for table in list(tree.find_all(exp.Table))]
     return [ref for ref in resolved if ref is not None]
-
-
-# The engine looks names up among its built-in ones only, so in a filter these would say "system".
-_ASKS_WHERE_IT_RUNS = frozenset(
-    ("current_catalog", "current_database", "current_schemas", "in_search_path", "search_path")
-)
 
 
 @dataclass(frozen=True)
@@ -264,6 +264,12 @@ def _row_filter(rule: TableRule) -> exp.Expression | None:
     if rule.row_filter is None:
         return None
     where = f"row_filter of {rule.schema}.{rule.name}"
+    if not rule.row_filter.translate(_LINE_BREAKS).isprintable():
+        # The filter would run, look right, and hide nothing.
+        raise PolicyError(
+            f"{where} has an invisible character; in double quotes YAML makes one of \\b, for "
+            "example, so use single quotes"
+        )
     hint = "a column named like a SQL word needs double quotes"
     try:
         tokens = sqlglot.tokenize(rule.row_filter, dialect=DIALECT)
@@ -275,11 +281,6 @@ def _row_filter(rule: TableRule) -> exp.Expression | None:
         raise PolicyError(f"{where} has a SQL comment; move it above the filter, with # in front")
     if not isinstance(condition, exp.Condition) or condition.find(exp.Query) is not None:
         raise PolicyError(f"{where} must be a condition on the table's own columns; {hint}")
-    asked = {token.text.lower() for token in tokens} & _ASKS_WHERE_IT_RUNS
-    if asked:
-        raise PolicyError(
-            f"{where} uses {min(asked)}, which does not answer for this database here"
-        )
     # The parser only checks the filter. The engine gets it word for word, so its meaning cannot
     # change on the way.
     return exp.Var(this=f"({rule.row_filter})")
@@ -328,10 +329,21 @@ def _refuse_stray_tables(tree: exp.Query, placed: set[int]) -> None:
             raise Rejected(UNSAFE_REWRITE)
 
 
+def _is_several_columns(item: exp.Expression) -> bool:
+    # COLUMNS makes one item several. In a subquery it does not, and *COLUMNS is one list.
+    found = item.find_all(exp.Columns)
+    return any(c.parent_select is item.parent_select and not c.args.get("unpack") for c in found)
+
+
 def _named(item: exp.Expression) -> exp.Expression:
-    if item.alias or item.is_star or item.find(exp.Table) is None:
+    # By its kind, not by item.alias or item.is_star. A call with OVER w has the alias "w", and a
+    # subquery that selects a star counts as one.
+    has_a_name = isinstance(item, (exp.Alias, exp.Column, exp.Columns, exp.Star))
+    if has_a_name or item.find(exp.Table) is None:
         return item
-    return exp.alias_(item, item.sql(dialect=DIALECT), quoted=True, copy=False)
+    # DuckDB puts the name of each column for "\0".
+    name = r"\0" if _is_several_columns(item) else item.sql(dialect=DIALECT)
+    return exp.alias_(item, name, quoted=True, copy=False)
 
 
 def _name_columns(tree: exp.Query) -> None:

@@ -14,7 +14,13 @@ from pathlib import Path
 
 import duckdb
 
-from guarded_sql_mcp.catalog import TableInfo, read_catalog, reserved_names, stored_functions
+from guarded_sql_mcp.catalog import (
+    TableInfo,
+    function_or_type_names,
+    read_catalog,
+    reserved_names,
+    stand_ins,
+)
 from guarded_sql_mcp.errors import QueryFailed, Rejected
 from guarded_sql_mcp.guard import (
     NOT_AVAILABLE,
@@ -23,10 +29,11 @@ from guarded_sql_mcp.guard import (
     TableView,
     is_reserved_name,
 )
-from guarded_sql_mcp.policy import Limits, Policy, TableKey
+from guarded_sql_mcp.policy import Limits, Policy, TableKey, fold
 
 MEMORY_LIMIT = "512MB"
 NOT_APPROVED = "the query reads a table that was not approved"
+NEEDS_A_NAME = "give every column that holds a subquery a name with AS"
 
 # The lock goes last. After it no setting can be changed back until the process restarts.
 _LOCKDOWN = (
@@ -40,8 +47,8 @@ _LOCKDOWN = (
     "SET disabled_filesystems = 'LocalFileSystem'",
     "SET lock_configuration = true",
 )
-# By its bare name, a query then finds built-in functions, types and views, and nothing stored.
-_BUILT_INS_ONLY = "SET search_path = 'system.main'"
+# What a query can be made of. A write inside WITH has a node of its own.
+_READS = ("SELECT_NODE", "SET_OPERATION_NODE", "RECURSIVE_CTE_NODE")
 # What rows can come from in the engine's syntax tree, besides subqueries, joins and VALUES.
 _SOURCES = ("BASE_TABLE", "TABLE_FUNCTION", "SHOW_REF", "PIVOT")
 # Raised before any row is read, and their first line is about the text of the query. Every other
@@ -78,6 +85,12 @@ def _outside(tree: object, placed: list[object]) -> Iterator[dict]:
             todo.extend(node.values())
 
 
+def _is_named_after_its_sql(column: dict) -> bool:
+    """True if DuckDB would show the SQL of a subquery, and the policy in it, as a column name."""
+    has_a_name = column["alias"] or column["class"] in ("COLUMN_REF", "STAR")
+    return not has_a_name and any(n.get("type") == "BASE_TABLE" for n in _outside(column, []))
+
+
 class Engine:
     def __init__(self, path: Path, limits: Limits) -> None:
         self._limits = limits
@@ -85,7 +98,8 @@ class Engine:
         self._con = duckdb.connect(str(path), read_only=True)
         for setting in _LOCKDOWN:
             self._con.execute(setting)
-        self._stored = stored_functions(self._con)
+        self._stored_functions = function_or_type_names(self._con, "function", built_in=False)
+        self._built_in_types = function_or_type_names(self._con, "type", built_in=True)
 
     def close(self) -> None:
         self._con.close()
@@ -97,6 +111,10 @@ class Engine:
     def reserved_names(self, prefix: str) -> list[str]:
         with self._lock:
             return reserved_names(self._con, prefix)
+
+    def stand_ins(self) -> list[str]:
+        with self._lock:
+            return stand_ins(self._con)
 
     def run(self, sql: str, approved: Collection[TableView]) -> QueryResult:
         """Run one SELECT that reads the ``approved`` views and nothing else, within the limits."""
@@ -114,17 +132,33 @@ class Engine:
             raise Rejected(ONLY_SELECT)
         # An approved table counts only as the policy's own subquery, rules and all.
         placed = [self._syntax_tree(view.sql) for view in approved]
+        no_names_seen: set[int] = set()
         for node in _outside(self._syntax_tree(sql), placed):
-            # A macro can read any table, and stored as "sum" it stands in for the real one.
+            kind = node.get("type")
+            if isinstance(kind, str) and kind.endswith("_NODE") and kind not in _READS:
+                raise Rejected(ONLY_SELECT)
+            # A macro can read any table. The guard lets the names pass that it knows from other
+            # databases, such as safe_add.
             name = node.get("function_name")
-            if name in self._stored:
+            if name in self._stored_functions:
                 raise Rejected(NOT_AVAILABLE.format(kind="function", name=name))
-            # Types can be stored as well, and an ENUM is a list of values. A built-in type is
-            # written without a schema.
-            if node.get("type_name") and (node.get("schema") or node.get("catalog")):
-                raise Rejected(NOT_AVAILABLE.format(kind="type", name=node["type_name"]))
-            if node.get("type") in _SOURCES and not _is_harmless(node):
+            # Types can be stored as well, and an ENUM is a list of values.
+            type_ = node.get("type_name")
+            if type_ and not self._is_built_in_type(node):
+                raise Rejected(NOT_AVAILABLE.format(kind="type", name=type_))
+            if kind in _SOURCES and not _is_harmless(node):
                 raise Rejected(NOT_APPROVED)
+            if node.get("class") == "SUBQUERY":
+                # It is part of an expression, so nobody gets to see the names of its columns.
+                no_names_seen.add(id(node["subquery"]["node"]))
+            # The guard names these already, all but a subquery in a WINDOW clause.
+            by_sql = map(_is_named_after_its_sql, node.get("select_list", ()))
+            if id(node) not in no_names_seen and any(by_sql):
+                raise Rejected(NEEDS_A_NAME)
+
+    def _is_built_in_type(self, node: dict) -> bool:
+        has_a_schema = node.get("schema") or node.get("catalog")
+        return not has_a_schema and fold(node["type_name"]) in self._built_in_types
 
     def _syntax_tree(self, select: str) -> object:
         """What DuckDB's own parser makes of a SELECT, without the positions in the text."""
@@ -147,9 +181,6 @@ class Engine:
     def _fetch(self, sql: str) -> QueryResult:
         cap = self._limits.max_rows
         cursor = self._con.cursor()
-        # Some calls look like a column in the syntax tree, such as current_schema. The check could
-        # not see that a stored macro has taken that name.
-        cursor.execute(_BUILT_INS_ONLY)
         timer = threading.Timer(self._limits.timeout_seconds, cursor.interrupt)
         timer.start()
         try:

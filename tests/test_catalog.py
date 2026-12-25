@@ -3,7 +3,13 @@
 import duckdb
 import pytest
 
-from guarded_sql_mcp.catalog import TableInfo, read_catalog, reserved_names, stored_functions
+from guarded_sql_mcp.catalog import (
+    TableInfo,
+    function_or_type_names,
+    read_catalog,
+    reserved_names,
+    stand_ins,
+)
 from guarded_sql_mcp.demo import build_demo
 from guarded_sql_mcp.errors import PolicyError
 from guarded_sql_mcp.policy import parse_policy
@@ -91,14 +97,33 @@ def test_table_or_view_with_a_reserved_name_is_found_whatever_its_case(tmp_path)
         assert reserved_names(connection, "_with_") == ["_with_10", "_WITH_2"]
 
 
-def test_stored_functions_are_the_macros_in_the_database_in_lower_case(tmp_path):
+def test_names_of_stored_functions_and_types_come_back_in_small_letters(tmp_path):
     path = tmp_path / "demo.duckdb"
     build_demo(path, hidden_seed=1)
     with duckdb.connect(str(path)) as connection:
         connection.execute('CREATE MACRO "Sum"(x) AS x')
         connection.execute("CREATE MACRO hr.pay() AS TABLE SELECT * FROM hr.salaries")
+        connection.execute("CREATE TYPE Mood AS ENUM ('fine')")
+        # DuckDB leaves every letter but A to Z as it is.
+        connection.execute('CREATE MACRO "ÖDEME"() AS 1')
 
-        assert stored_functions(connection) == {"newest_key", "sum", "pay"}
+        functions = function_or_type_names(connection, "function", built_in=False)
+        types = function_or_type_names(connection, "type", built_in=False)
+
+        assert (functions, types) == ({"newest_key", "sum", "pay", "Ödeme"}, {"mood"})
+        assert stand_ins(connection) == ["sum"]
+
+
+def test_table_with_an_odd_letter_in_its_name_is_another_table():
+    # lower() makes a "k" of the Kelvin sign. The two would become one table with all columns.
+    policy = parse_policy({"limits": LIMITS, "tables": {"main.tasks": {}}})
+    with duckdb.connect() as connection:
+        connection.execute('CREATE TABLE "tas\u212as" (secret INTEGER)')
+        connection.execute("CREATE TABLE Tasks (id INTEGER)")
+
+        info = read_catalog(connection, policy)[("main", "tasks")]
+
+    assert (info.name, info.columns) == ("Tasks", (("id", "INTEGER"),))
 
 
 def test_macro_named_like_a_function_used_here_does_not_change_the_answer(tmp_path):
@@ -115,4 +140,9 @@ def test_macro_named_like_a_function_used_here_does_not_change_the_answer(tmp_pa
 
         assert read_catalog(connection, policy) == before
         assert reserved_names(connection, "_with_") == ["_with_1"]
-        assert "lower" in stored_functions(connection)
+        assert stand_ins(connection) == [
+            "current_database",
+            "duckdb_functions",
+            "lower",
+            "starts_with",
+        ]

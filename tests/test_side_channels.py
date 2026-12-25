@@ -108,17 +108,12 @@ def test_type_stored_in_the_database_cannot_be_named(open_pair, sql):
     assert isinstance(first, str)  # a message, not an answer
 
 
-def test_with_a_schema_it_can_where_the_engine_does_not_look_at_types(open_pair, monkeypatch):
-    outside = engine._outside
+@pytest.mark.parametrize("sql", ["SELECT typeof(NULL::illness)", WITH_ITS_FULL_NAME])
+def test_where_the_engine_does_not_look_at_types_it_can(open_pair, monkeypatch, sql):
+    monkeypatch.setattr(engine.Engine, "_is_built_in_type", lambda self, node: True)
 
-    def without_types(*trees):
-        return (node for node in outside(*trees) if not node.get("type_name"))
+    first, second = (_ask(gateway, sql) for gateway in open_pair(_clinic(), VISITS_ONLY, ILLNESSES))
 
-    monkeypatch.setattr(engine, "_outside", without_types)
-
-    pair = open_pair(_clinic(), VISITS_ONLY, ILLNESSES)
-
-    first, second = (_ask(gateway, WITH_ITS_FULL_NAME) for gateway in pair)
     assert first != second
 
 
@@ -128,15 +123,6 @@ def test_as_text_it_can_where_from_json_is_allowed(open_pair, monkeypatch):
     pair = open_pair(_clinic(), VISITS_ONLY, ILLNESSES)
 
     first, second = (_ask(gateway, TYPE_AS_TEXT) for gateway in pair)
-    assert first != second
-
-
-def test_where_bare_names_find_stored_types_it_can(open_pair, monkeypatch):
-    monkeypatch.setattr(engine, "_BUILT_INS_ONLY", "SELECT 1")
-
-    pair = open_pair(_clinic(), VISITS_ONLY, ILLNESSES)
-
-    first, second = (_ask(gateway, "SELECT typeof(NULL::illness)") for gateway in pair)
     assert first != second
 
 
@@ -156,8 +142,23 @@ TOP_ID = "SELECT (SELECT max(id) FROM accounts)"
         ("SELECT * FROM (SELECT 1 + (SELECT 1 FROM accounts))", '1 + (SELECT 1 FROM "accounts")'),
         # The guard has its own names for WITH entries, and they do not show either.
         ("WITH a AS (FROM accounts) SELECT (SELECT max(id) FROM a)", '(SELECT MAX("id") FROM "a")'),
+        ("SELECT (SELECT * FROM accounts)", '(SELECT * FROM "accounts")'),
+        (
+            "SELECT sum((SELECT 1 FROM accounts)) OVER w FROM accounts WINDOW w AS (ORDER BY id)",
+            'SUM((SELECT 1 FROM "accounts")) OVER "w"',
+        ),
+        # DuckDB makes a subquery of the list, and that has a column nobody could give a name.
+        ("SELECT 1 = ANY([(SELECT 1 FROM accounts)])", '1 = ANY([(SELECT 1 FROM "accounts")])'),
         ("SELECT (SELECT max(id) FROM accounts) AS top", "top"),
         ("SELECT max(id) FROM accounts", "max(id)"),
+        # COLUMNS stands for columns that have names of their own.
+        ("SELECT COLUMNS('i') + (SELECT 1 FROM accounts) FROM accounts", "id"),
+        ("SELECT max(COLUMNS(*)) + (SELECT 1 FROM accounts) FROM accounts", "id"),
+        ("SELECT COLUMNS(* REPLACE ((SELECT 1 FROM accounts) AS id)) FROM accounts", "id"),
+        (
+            "SELECT id FROM (SELECT COLUMNS('^i\\w$') + (SELECT 1 FROM accounts) FROM accounts)",
+            "id",
+        ),
     ],
 )
 def test_column_without_an_alias_is_named_after_the_agents_text(open_pair, sql, name):
@@ -166,12 +167,16 @@ def test_column_without_an_alias_is_named_after_the_agents_text(open_pair, sql, 
     assert gateway.query(sql).columns == (name,)
 
 
-def test_left_to_the_engine_its_name_shows_the_filter(open_pair, monkeypatch):
-    monkeypatch.setattr(guard, "_name_columns", lambda tree: None)
+# DuckDB puts the SQL of a named window into the name of the column. The guard does not see that.
+
+NAMED_WINDOW = "FROM accounts WINDOW w AS (ORDER BY (SELECT max(id) FROM accounts))"
+
+
+def test_column_with_a_subquery_in_its_window_needs_a_name(open_pair):
     (gateway,) = open_pair(ACCOUNTS, LOW_RISK, ("none",))
 
-    (name,) = gateway.query(TOP_ID).columns
-    assert "risk < 900" in name
+    assert _ask(gateway, f"SELECT sum(id) OVER w {NAMED_WINDOW}") == engine.NEEDS_A_NAME
+    assert gateway.query(f"SELECT sum(id) OVER w AS total {NAMED_WINDOW}").columns == ("total",)
 
 
 # DuckDB can quote a whole subquery in an error, and that holds the policy as well.
@@ -187,11 +192,110 @@ def test_error_that_quotes_a_subquery_is_not_passed_on(open_pair):
     assert "in the SELECT clause" in _ask(gateway, "SELECT x + 1 AS x FROM accounts")
 
 
-def test_passed_on_it_shows_the_filter(open_pair, monkeypatch):
+# The same for every kind of subquery in every place where DuckDB makes a name or a message of it.
+
+SUBQUERIES = [
+    "(SELECT max(id) FROM accounts)",
+    "(SELECT * FROM accounts)",
+    "(FROM accounts)",
+    "(SELECT accounts.* FROM accounts)",
+    "((SELECT * FROM accounts))",
+    "(SELECT 1 UNION SELECT * FROM accounts)",
+    "(WITH a AS (FROM accounts) FROM a)",
+    "(SELECT accounts FROM accounts)",
+    "EXISTS (FROM accounts)",
+    "1 IN (FROM accounts)",
+    "ARRAY(FROM accounts)",
+]
+IN_A_NAME = [
+    "SELECT {}",
+    "SELECT ({}, 1)",
+    "SELECT list({})",
+    "SELECT {} UNION ALL SELECT {}",
+    "SELECT max(COLUMNS(*)) FROM (SELECT {})",
+    "SELECT typeof(t) FROM (SELECT {}) AS t",
+    "WITH w AS (SELECT {}) SELECT w::VARCHAR FROM w",
+    "SELECT first({}) OVER w FROM accounts WINDOW w AS (ORDER BY id)",
+    "SELECT coalesce(*COLUMNS('id'), {}) FROM accounts",
+    "SELECT COLUMNS(* REPLACE (id + 5 AS id)) + {} FROM accounts",
+]
+IN_A_NAME_BY_WINDOW = [
+    "SELECT first(id) OVER w FROM accounts WINDOW w AS (ORDER BY {})",
+    "SELECT 1 + sum(id) OVER (w ORDER BY id) FROM accounts WINDOW w AS (PARTITION BY {})",
+    "SELECT typeof(t) FROM (SELECT sum(id) OVER w FROM accounts WINDOW w AS (ORDER BY {})) AS t",
+]
+IN_AN_ERROR = ["SELECT GROUPING({}) FROM accounts GROUP BY id"]
+POLICY_WORDS = ("risk", "900", "clinic", "_with_")
+
+
+def _the_guard_names_no_column(monkeypatch):
+    monkeypatch.setattr(guard, "_name_columns", lambda tree: None)
+
+
+def _the_engine_accepts_columns_without_a_name(monkeypatch):
+    monkeypatch.setattr(engine, "_is_named_after_its_sql", lambda column: False)
+
+
+def _errors_are_passed_on(monkeypatch):
     monkeypatch.setattr(engine, "_QUOTED_SUBQUERY", "text that no message has")
+
+
+@pytest.mark.parametrize(
+    ("switched_off", "show_it"),
+    [
+        ((), []),
+        ((_the_guard_names_no_column,), []),
+        ((_the_engine_accepts_columns_without_a_name,), IN_A_NAME_BY_WINDOW),
+        (
+            (_the_guard_names_no_column, _the_engine_accepts_columns_without_a_name),
+            [*IN_A_NAME, *IN_A_NAME_BY_WINDOW],
+        ),
+        ((_errors_are_passed_on,), IN_AN_ERROR),
+    ],
+    ids=["nothing off", "guard", "engine", "guard and engine", "errors"],
+)
+def test_where_the_words_of_the_policy_show(open_pair, monkeypatch, switched_off, show_it):
+    for switch_off in switched_off:
+        switch_off(monkeypatch)
     (gateway,) = open_pair(ACCOUNTS, LOW_RISK, ("none",))
 
-    assert "risk < 900" in _ask(gateway, GROUPING)
+    def shows(place):
+        answers = [str(_ask(gateway, place.replace("{}", subquery))) for subquery in SUBQUERIES]
+        return any(word in answer for answer in answers for word in POLICY_WORDS)
+
+    assert [p for p in (*IN_A_NAME, *IN_A_NAME_BY_WINDOW, *IN_AN_ERROR) if shows(p)] == show_it
+
+
+# DuckDB fails on a NULL in a list also where the row filter has removed that row.
+
+PAGES = [
+    "CREATE TABLE pages (id INTEGER, tenant VARCHAR, place DOUBLE[])",
+    "INSERT INTO pages VALUES (1, 'acme', [1.0, 2.0]), (2, 'borealis', [3.0, {hidden}])",
+]
+OF_ACME = {"main.pages": {"row_filter": "tenant = 'acme'"}}
+WITH_AND_WITHOUT = ("4.0", "NULL")
+DISTANCES = [
+    "SELECT list_distance(place, [1.0, 2.0]) FROM pages",
+    "SELECT list_cosine_distance(place, place) FROM pages",
+    "SELECT place <-> [1.0, 2.0] FROM pages",
+]
+
+
+@pytest.mark.parametrize("sql", DISTANCES)
+def test_distance_does_not_show_a_null_in_a_hidden_row(open_pair, sql):
+    first, second = (_ask(gateway, sql) for gateway in open_pair(PAGES, OF_ACME, WITH_AND_WITHOUT))
+
+    assert first == second == guard.NO_DISTANCES
+
+
+@pytest.mark.parametrize("sql", DISTANCES)
+def test_where_distances_are_allowed_it_does(open_pair, monkeypatch, sql):
+    # Something the guard has refused before it gets here.
+    monkeypatch.setattr(guard, "_FAIL_ON_HIDDEN_ROWS", (guard.exp.FromJson,))
+
+    first, second = (_ask(gateway, sql) for gateway in open_pair(PAGES, OF_ACME, WITH_AND_WITHOUT))
+
+    assert first != second
 
 
 # The visible ids are 1 to 40. One hidden row has an id next to them or far away.

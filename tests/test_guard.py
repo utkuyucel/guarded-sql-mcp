@@ -151,11 +151,9 @@ def test_query_as_deep_as_the_limit_is_accepted():
 @pytest.mark.parametrize(
     "sql",
     [
-        # Written out, these would lose the "l" and the slice, and answer another question.
+        # Written out, this would lose the "l" and answer another question.
         "SELECT regexp_replace(name, '.', '-', 'gl') FROM customers",
-        "SELECT js -> '$.a[1:2]' FROM orders",
-        # The parser reads these and then fails while it writes them.
-        "SELECT js -> '$..name' FROM orders",
+        # The parser reads this and then fails while it writes it.
         "SELECT DATETIME(signed_up) FROM customers",
     ],
 )
@@ -363,6 +361,21 @@ def test_function_the_guard_cannot_vouch_for_is_refused(sql):
     assert "is not available" in _refusal(sql)
 
 
+@pytest.mark.parametrize(
+    "distance",
+    [
+        "list_distance(l, [1])",
+        "list_cosine_distance(l, [1])",
+        "euclidean_distance(l, [1])",
+        "l <-> [1]",
+        "l <=> [1]",
+    ],
+)
+def test_distance_between_lists_is_refused(distance):
+    # tests/test_side_channels.py has the reason.
+    assert _refusal(f"SELECT {distance} FROM orders") == guard.NO_DISTANCES
+
+
 def test_common_functions_are_accepted():
     refs = _resolve(
         "SELECT lower(name), count(*), date_trunc('month', signed_up), coalesce(name, 'x'), "
@@ -438,6 +451,18 @@ def test_two_with_names_get_different_reserved_names():
     assert renamed == (
         'WITH "_with_1" AS (SELECT 1 AS "x"), "_with_2" AS (SELECT 2 AS "x") '
         'SELECT * FROM "_with_1" AS "a", "_with_2" AS "b"'
+    )
+
+
+def test_with_names_are_told_apart_the_way_duckdb_does_it():
+    # For DuckDB "a" and "A" are one name, "ä" and "Ä" are two.
+    renamed = _renamed(
+        'WITH "ä" AS (SELECT 1 AS x), "Ä" AS (SELECT 2 AS x), a AS (FROM "Ä") FROM A'
+    )
+
+    assert renamed == (
+        'WITH "_with_3" AS (SELECT 1 AS "x"), "_with_2" AS (SELECT 2 AS "x"), '
+        '"_with_1" AS (SELECT * FROM "_with_2" AS "Ä") SELECT * FROM "_with_1" AS "A"'
     )
 
 
@@ -653,23 +678,21 @@ def test_row_filter_with_a_sql_comment_is_a_policy_error(comment):
         guard.build_views(policy, CATALOG)
 
 
-@pytest.mark.parametrize(
-    "asks",
-    [
-        "current_database() <> 'prod'",
-        "Current_Catalog <> 'prod'",
-        "in_search_path('prod', 'main')",
-        "len(current_schemas(true)) > 4",
-        "current_setting('search_path') <> ''",
-    ],
-)
-def test_row_filter_that_asks_where_it_runs_is_a_policy_error(asks):
-    # The engine looks names up among its built-in ones only, so the answer is not about this
-    # database, and a filter that relies on it could show hidden rows.
-    policy = _policy_for_customers(row_filter=f"tenant = 'acme' OR {asks}")
+@pytest.mark.parametrize("character", ["\b", "\N{NO-BREAK SPACE}", "\N{PARAGRAPH SEPARATOR}"])
+def test_row_filter_with_an_invisible_character_is_a_policy_error(character):
+    # In double quotes YAML makes these of \b, \_ and \P. The filter would then hide nothing.
+    policy = _policy_for_customers(row_filter=f"NOT regexp_matches(name, '{character}secret')")
 
-    with pytest.raises(PolicyError, match="does not answer for this database"):
+    with pytest.raises(PolicyError, match="invisible character"):
         guard.build_views(policy, CATALOG)
+
+
+def test_row_filter_may_have_several_lines_and_any_letters():
+    row_filter = "tenant = 'acme'\n\tAND name <> 'Köln 東京'\r\n"
+
+    view = guard.build_views(_policy_for_customers(row_filter=row_filter), CATALOG)
+
+    assert view[("main", "customers")].sql.endswith(f"({row_filter})")
 
 
 @pytest.mark.parametrize("row_filter", ["describe = 'x'", "comment = 'x'"])

@@ -14,12 +14,18 @@ from guarded_sql_mcp.policy import Policy, TableKey
 Views = Mapping[TableKey, guard.TableView]
 
 
-def _check_reserved_names(engine: Engine) -> None:
+def _check_names(engine: Engine) -> None:
     # A reference outside the scope of a renamed WITH entry must point at nothing.
     taken = engine.reserved_names(guard.WITH_PREFIX)
     if taken:
         reserved = f"names that start with {guard.WITH_PREFIX} are reserved for the gateway"
         raise PolicyError(f"the database has a table or view named {taken[0]}; {reserved}")
+    # DuckDB calls some functions by itself, such as the one behind current_date. No check of a
+    # query could see that a stored one has taken the name.
+    stand_ins = engine.stand_ins()
+    if stand_ins:
+        same_name = f"the database stores a function or type named {stand_ins[0]}"
+        raise PolicyError(f"{same_name}, like a built-in one; give it another name")
 
 
 def _check_rules(engine: Engine, views: Views) -> None:
@@ -44,7 +50,7 @@ class Gateway:
         """Open the database and check that the policy fits it."""
         engine = Engine(db_path, policy.limits)
         try:
-            _check_reserved_names(engine)
+            _check_names(engine)
             views = guard.build_views(policy, engine.read_catalog(policy))
             _check_rules(engine, views)
         except BaseException:

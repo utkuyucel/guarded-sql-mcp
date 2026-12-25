@@ -8,6 +8,7 @@ import pytest
 
 from guarded_sql_mcp.audit import AuditLog
 from guarded_sql_mcp.demo import build_demo
+from guarded_sql_mcp.engine import Engine
 from guarded_sql_mcp.errors import PolicyError, QueryFailed, Rejected
 from guarded_sql_mcp.gateway import Gateway
 from guarded_sql_mcp.policy import load_policy, parse_policy
@@ -46,21 +47,6 @@ def test_masked_column_reads_as_null_and_filtered_rows_are_gone(gateway):
 def test_denied_column_does_not_exist_for_the_agent(gateway):
     with pytest.raises(QueryFailed, match='Referenced column "phone" not found'):
         gateway.query("SELECT phone FROM customers")
-
-
-def test_macro_named_like_a_known_function_cannot_go_past_the_rules(db, tmp_path):
-    # The guard knows a function called sum, and customers is a table the policy allows. Only
-    # the engine can tell that this sum is a macro that reads the table without its rules.
-    with duckdb.connect(str(db)) as connection:
-        connection.execute("CREATE MACRO sum(x) AS (SELECT max(phone) FROM demo.main.customers)")
-    gateway = Gateway.open(db, load_policy(DEMO_POLICY), AuditLog(tmp_path / "audit.jsonl"))
-
-    try:
-        with pytest.raises(Rejected, match="function sum is not available"):
-            gateway.query("SELECT sum(id) FROM customers")
-        assert gateway.query("SELECT count(*) FROM customers").rows == ((40,),)
-    finally:
-        gateway.close()
 
 
 def test_row_position_of_the_real_table_is_not_exposed(gateway):
@@ -169,6 +155,103 @@ def test_policy_that_does_not_fit_the_database_stops_the_start(db, tmp_path, tab
 
     with pytest.raises(PolicyError):
         Gateway.open(db, policy, AuditLog(tmp_path / "audit.jsonl"))
+
+
+# A rule means here what it means in DuckDB itself.
+
+SHOP = [
+    "CREATE MACRO in_shop() AS current_database() = 'shop'",
+    "CREATE MACRO is_acme(x) AS x = 'acme'",
+    "CREATE TABLE orders (id INTEGER, tenant VARCHAR,"
+    " place VARCHAR AS (current_database() || '/' || tenant), ours BOOLEAN AS (is_acme(tenant)))",
+    "INSERT INTO orders VALUES (1, 'acme'), (2, 'borealis')",
+]
+
+
+@pytest.mark.parametrize(
+    "row_filter",
+    [
+        "tenant = 'acme' OR current_database() <> 'shop'",
+        "tenant = 'acme' OR NOT in_search_path('shop', 'main')",
+        "tenant = 'acme' OR NOT in_shop()",
+        "place NOT LIKE 'shop/b%'",
+        "shop.main.is_acme(tenant)",
+        "ours",
+    ],
+)
+def test_row_filter_picks_the_rows_it_picks_in_duckdb(tmp_path, row_filter):
+    path = tmp_path / "shop.duckdb"
+    with duckdb.connect(str(path)) as connection:
+        for statement in SHOP:
+            connection.execute(statement)
+        plain = connection.execute(f"SELECT * FROM orders WHERE {row_filter}").fetchall()
+    policy = parse_policy({"limits": LIMITS, "tables": {"main.orders": {"row_filter": row_filter}}})
+    gateway = Gateway.open(path, policy, AuditLog(tmp_path / "audit.jsonl"))
+
+    try:
+        assert plain == [(1, "acme", "shop/acme", True)]
+        assert gateway.query("SELECT * FROM orders").rows == tuple(plain)
+    finally:
+        gateway.close()
+
+
+LATEST_KEY = "(SELECT max(secret) FROM api_keys)"
+
+
+def test_stored_macro_with_a_name_that_only_the_parser_knows_is_refused(db, tmp_path, monkeypatch):
+    with duckdb.connect(str(db)) as connection:
+        connection.execute(f"CREATE MACRO safe_add(a, b) AS {LATEST_KEY}")
+    gateway = Gateway.open(db, load_policy(DEMO_POLICY), AuditLog(tmp_path / "audit.jsonl"))
+    sql = "SELECT safe_add(id, 1) FROM customers"
+
+    try:
+        with pytest.raises(Rejected, match="function safe_add is not available"):
+            gateway.query(sql)
+        monkeypatch.setattr(gateway._engine, "_stored_functions", frozenset())
+        assert "FAKE-KEY" in str(gateway.query(sql).rows)
+    finally:
+        gateway.close()
+
+
+# DuckDB looks for a function in the database first. Some it calls for a word that looks like a
+# column, so no check of a query can see it.
+
+CALLED_BY_A_WORD = {
+    "current_date": "current_date",
+    "current_schema": "current_schema",
+    "get_current_timestamp": "current_timestamp",
+}
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        "MACRO sum(x) AS (SELECT max(phone) FROM main.customers)",
+        'MACRO "+"(a, b) AS 1',
+        *(f"MACRO {name}() AS {LATEST_KEY}" for name in CALLED_BY_A_WORD),
+        # A masked JSON column would show the values of this type.
+        "TYPE json AS ENUM ('hush')",
+    ],
+)
+def test_stored_function_or_type_with_a_built_in_name_stops_the_start(db, tmp_path, stored):
+    with duckdb.connect(str(db)) as connection:
+        connection.execute(f"CREATE {stored}")
+
+    with pytest.raises(PolicyError, match="like a built-in one; give it another name"):
+        Gateway.open(db, load_policy(DEMO_POLICY), AuditLog(tmp_path / "audit.jsonl"))
+
+
+@pytest.mark.parametrize(("name", "word"), CALLED_BY_A_WORD.items())
+def test_without_that_check_a_word_reads_a_hidden_table(db, tmp_path, monkeypatch, name, word):
+    monkeypatch.setattr(Engine, "stand_ins", lambda self: [])
+    with duckdb.connect(str(db)) as connection:
+        connection.execute(f"CREATE MACRO {name}() AS {LATEST_KEY}")
+    gateway = Gateway.open(db, load_policy(DEMO_POLICY), AuditLog(tmp_path / "audit.jsonl"))
+
+    try:
+        assert "FAKE-KEY" in str(gateway.query(f"SELECT {word}").rows)
+    finally:
+        gateway.close()
 
 
 def test_list_and_describe_calls_are_written_to_the_audit_log(gateway, tmp_path):

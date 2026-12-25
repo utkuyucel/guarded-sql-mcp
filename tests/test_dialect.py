@@ -15,7 +15,8 @@ from guarded_sql_mcp.errors import Rejected
 
 TABLE = """
 CREATE TABLE t AS
-SELECT 3 AS n, TIMESTAMP '2026-01-31 10:00:00' AS ts, '{"a": {"b": 1}}'::JSON AS js
+SELECT 3 AS n, TIMESTAMP '2026-01-31 10:00:00' AS ts,
+    '{"a": {"b": 1}, "a:b": 2, "a*b": 3, "l": [4, 5]}'::JSON AS js
 """
 
 READ_DIFFERENTLY = [
@@ -33,6 +34,12 @@ READ_DIFFERENTLY = [
     "coalesce(js -> 'a', '{}')",
     "json_type(js -> 'a')",
     "max(json_extract(js, '$.a')) OVER ()",
+    # In a JSON path these are part of the key, or a path of their own.
+    "js ->> '$.a:b'",
+    "json_extract_string(js, '$.a*b')",
+    "js -> '$..b'",
+    # Another word for ANY.
+    "n = SOME (SELECT 3)",
 ]
 READ_ALIKE = [
     "ts + INTERVAL '1 day'",
@@ -52,6 +59,11 @@ READ_ALIKE = [
     "CAST(DATE '2026-01-31' AS VARCHAR)",
     "EXTRACT(year FROM DATE '2026-01-31')",
     "js -> 'a' ->> 'b'",
+    "js -> '$.a.b'",
+    "js -> 'l' -> 0",
+    "js ->> '/l/1'",
+    "json_extract(js, ['$.l[#-1]', '$.\"a:b\"'])",
+    "n = ANY (SELECT 3)",
     "list_transform([1, 2], lambda x: x + n)",
     "list_filter([1, 2, 3], lambda x, i: x > i - 1)",
 ]
@@ -94,13 +106,13 @@ def test_word_after_an_interval_means_the_same_to_both(con):
     short_forms = {unit.lower() for unit in DuckDB.VALID_INTERVAL_UNITS}
     different = []
     for word in sorted({word for (word,) in keywords} | short_forms):
-        as_unit = f"SELECT ts + INTERVAL 3 {word} AS x FROM t"
-        as_unit_or_name = f"SELECT ts + INTERVAL '3' {word} FROM t"
-        for sql in (as_unit, as_unit_or_name):
+        is_unit = not isinstance(_answer(con, f"SELECT INTERVAL 3 {word} AS x"), str)
+        for span in (f"3 {word}", f"'3' {word}", f"('3') {word}", f"'3' \"{word}\""):
+            sql = f"SELECT ts + INTERVAL {span} FROM t"
             plain, guarded = _answer(con, sql), _guarded(sql)
             # The parser does not take a word like DROP for a name. That is no wrong answer.
-            refused_name = sql == as_unit_or_name and guarded.startswith("refused")
-            if not isinstance(plain, str) and not refused_name and _answer(con, guarded) != plain:
+            no_name = guarded.startswith("refused") and not is_unit
+            if not isinstance(plain, str) and not no_name and _answer(con, guarded) != plain:
                 different.append(sql)
 
     assert different == []

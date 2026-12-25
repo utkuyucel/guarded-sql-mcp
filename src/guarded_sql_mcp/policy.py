@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import string
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -16,9 +17,15 @@ from guarded_sql_mcp.errors import PolicyError
 TableKey = tuple[str, str]
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_SMALL_LETTERS = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 _ACTIONS = ("mask", "deny")
 # The longest wait Python can time. A timer set above it never fires.
 _HIGHEST_LIMIT = threading.TIMEOUT_MAX
+
+
+def fold(name: str) -> str:
+    """The name in small letters the way DuckDB compares names, which is for A to Z only."""
+    return name.translate(_SMALL_LETTERS)
 
 
 @dataclass(frozen=True)
@@ -133,6 +140,13 @@ class _Loader(yaml.SafeLoader):
     YAML reads no, 007 and 2024.10 as other values, so the rule could land on another column. Of
     a key that comes twice it keeps the last and drops the first with its rules.
     """
+
+    def flatten_mapping(self, node: yaml.MappingNode) -> None:
+        merges = [key for key, _ in node.value if key.tag == "tag:yaml.org,2002:merge"]
+        if len(merges) > 1:
+            line = merges[1].start_mark.line + 1
+            raise PolicyError(f"the policy has << twice, again on line {line}; use one: [*a, *b]")
+        super().flatten_mapping(node)
 
     def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict:
         # Bring in what "<<" merges first, so that a merged rule cannot be dropped either.

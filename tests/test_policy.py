@@ -82,6 +82,9 @@ RULES = "limits: {max_rows: 10, timeout_seconds: 2}\ntables:\n"
         # The merged mask loses to the columns written next to it.
         "  main.orders: &base\n    columns: {email: mask}\n"
         "  main.customers:\n    <<: *base\n    columns: {phone: deny}\n",
+        # The second merge takes the place of the first.
+        "  main.customers:\n    <<: {row_filter: tenant = 1}\n    <<: {columns: {email: mask}}\n",
+        "  main.customers: {<<: {<<: {row_filter: tenant = 1}, <<: {columns: {email: mask}}}}\n",
     ],
 )
 def test_rule_that_is_written_twice_is_an_error(tmp_path, tables):
@@ -107,6 +110,17 @@ def test_rules_shared_with_a_yaml_merge_are_kept(tmp_path):
     path.write_text(
         RULES + "  main.orders: &base {columns: {email: mask}}\n"
         "  main.customers: {<<: *base, row_filter: tenant = 1}\n"
+    )
+
+    customers = load_policy(path).tables[("main", "customers")]
+
+    assert (customers.masked, customers.row_filter) == (frozenset({"email"}), "tenant = 1")
+
+
+def test_two_merges_go_into_one_list(tmp_path):
+    path = tmp_path / "policy.yml"
+    path.write_text(
+        RULES + "  main.customers:\n    <<: [{row_filter: tenant = 1}, {columns: {email: mask}}]\n"
     )
 
     customers = load_policy(path).tables[("main", "customers")]
