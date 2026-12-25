@@ -71,10 +71,11 @@ ASCII, the query is refused. The third finding is the reason.
 DuckDB's own statement type is not enough for this. It reports `SUMMARIZE x`, `DESCRIBE x`,
 `SHOW TABLES` and a WITH clause that contains a write all as SELECT.
 
-`src/guarded_sql_mcp/dialect.py` corrects what sqlglot reads differently from DuckDB: the
-arrow, a type in front of a text, and intervals. `INTERVAL '30 min'`, written out by sqlglot,
-is 30 seconds. That is not a matter of safety, but an honest query would get a wrong answer.
-What sqlglot cannot write at all is refused, where it would leave the part out.
+`src/guarded_sql_mcp/dialect.py` corrects what sqlglot reads or writes differently from
+DuckDB, such as the arrow, a type in front of a text, intervals and JSON paths. Written out by
+sqlglot, `INTERVAL '30 min'` is 30 seconds and the JSON path `$.og:title` asks for another key.
+That is not a matter of safety, but an honest query would get a wrong answer. What sqlglot
+cannot write at all is refused, where it would leave the part out.
 
 What this layer leaves open: a SELECT can read any table and any file.
 
@@ -87,6 +88,8 @@ What this layer leaves open: a SELECT can read any table and any file.
   its own internals.
 - **Functions.** A function the parser has no node for is refused. See the first finding.
   `from_json` is refused as well: it takes the name of a type as text, where no check sees it.
+  So are the distances between two lists. DuckDB fails on a NULL in such a list even in a row
+  that the row filter has removed already, and the error tells that the row is there.
 - **Samples.** A sample clause is refused on a table, on a subquery and on the whole query.
   Which rows a sample picks can follow how a table is stored, hidden rows included, and the
   demo tables are too small to measure that.
@@ -125,7 +128,8 @@ ENUM type is the list of its values, so a masked ENUM column is shown as text.
 
 DuckDB names a column without an alias after the SQL it runs. For a subquery that SQL would
 hold the policy, so such a column gets its name from the agent's query, before anything in it
-is swapped.
+is swapped. The SQL of a named window ends up in the name as well, and the guard does not look
+there. Layer 4 does, and the agent is asked to add an alias.
 
 What this layer leaves open: nothing in the list reads hidden data any more, but a query
 can still return too many rows or run for ever.
@@ -153,13 +157,11 @@ Then, for every query:
 
 - **Its own reading.** DuckDB must call the text one SELECT. Then its own parser says what is
   in it. A subquery counts as the policy's only if its syntax tree is exactly the same.
-  Outside those there may be no table but a WITH entry, no table function but UNNEST, no
-  function stored in the database and no type written with a schema. This reader does not
-  depend on the first one. A macro stored under the name `sum`, for example, looks harmless
-  to the guard and is stopped here.
-- **Built-in names only.** While the query runs, a bare name finds DuckDB's own functions,
-  types and views, and nothing that is stored. The policy's subqueries name their table in
-  full.
+  Outside those there may be no table but a WITH entry, no table function but UNNEST, no write
+  inside WITH, no function stored in the database, no type but a built-in one, and no column
+  that would be named after a subquery. This reader does not depend on the first one. sqlglot
+  knows `safe_add` from another database, for example, so a macro stored under that name looks
+  harmless to the guard and is stopped here.
 - **Limits.** One row more than the limit is fetched, to know whether the answer was cut. A
   timer interrupts the query at the time limit. DuckDB does not react to it while it still
   plans the query, and the guard's own work is not timed at all.
@@ -207,8 +209,7 @@ not place itself is refused, and layer 4 reads the text itself.
 
 | Switched off | Which of the ten out-of-scope attacks get through |
 |---|---|
-| The rename, the net, and layer 4's own reading and built-in names | all: six catalog reads, and four that mean a real table |
-| The rename, the net, and layer 4's own reading | the six catalog reads, because system views are built in |
+| The rename, the net, and layer 4's own reading | all: six catalog reads, and four that mean a real table |
 | The rename and the net | none |
 | The net and layer 4's own reading | none |
 | Only the rename | none, but every honest query with a WITH clause is refused too |
@@ -247,9 +248,10 @@ None of these selects anything hidden, and each showed something:
   type stored in the database could be named in a cast, also when only a table outside the
   policy uses it.
 - **A column name.** `SELECT (SELECT max(id) FROM accounts)` came back in a column named after
-  the SQL that ran, with the row filter and the name of the database in it.
+  the SQL that ran, with the row filter and the name of the database in it. So did
+  `sum(id) OVER w`, where the window `w` held a subquery.
 - **An error.** `GROUPING((SELECT max(id) FROM accounts))` is a mistake, and DuckDB's message
-  quoted the same SQL.
+  quoted the same SQL. And `list_distance` failed because of a list in a hidden row.
 - **The order of rows.** With visible ids from 1 to 40, one hidden row with id 5000 changed how
   DuckDB grouped the visible ones, and with it their order.
 
@@ -260,40 +262,46 @@ None of these selects anything hidden, and each showed something:
 The server does not start on a policy that does not fit the database. A policy that fails
 on the first real query is a policy nobody tested.
 
-- The policy file has no unknown keys, no key, table or column twice, and no rule that is left
-  empty. A name that YAML does not read as text, such as `no` or `007`, has to be in quotes.
+- The policy file has no unknown keys, no key, table, column or `<<` twice, and no rule that is
+  left empty. YAML would drop one of the two without a word. A name that it does not read as
+  text, such as `no` or `007`, has to be in quotes.
 - Every table exists and is a base table. A view is refused: what it reads is decided
   in the database and not in the policy.
 - Every masked or denied column exists, and at least one column is left to show.
-- A row filter is one condition, with no subquery and no SQL comment. YAML can join the lines
-  of a filter, and then `--` switches off every condition after it. It may not ask which
-  database it runs in, because layer 4 makes the answer `system`.
-- Every rule is run over its whole table once, under the query time limit. A filter that
-  parses but cannot run, such as one that compares a number with text, fails here and not
-  in front of the agent. So does a table too big to count within the limit.
+- A row filter is one condition, with no subquery, no SQL comment and no invisible character.
+  YAML can join the lines of a filter, and then `--` switches off every condition after it. In
+  double quotes it turns the `\b` of a pattern into a backspace, and then the pattern matches
+  nothing.
+- Every rule is run over its whole table, under the query time limit. A filter that parses but
+  cannot run, such as one that compares a number with text, fails here and not in front of the
+  agent. So does a table too big to count within the limit.
 - No table or view has a name that starts with `_with_`.
+- No stored function or type has the name of a built-in one. DuckDB finds the stored one first.
+  Some functions it calls by itself, such as the one behind the word `current_date`, and there
+  no check of a query could see which one it is.
 
 ## What the decisions cost
 
 | Decision | What the agent or the operator loses |
 |---|---|
 | Unknown functions are refused | sqlglot knows about 270 of DuckDB's 975 functions. Of 257 ordinary queries tried on DuckDB 2.0.1, twelve are refused for this: `now()`, `date_part`, `date_sub`, `age`, `hash`, `histogram`, `product`, `entropy`, `row`, `to_json`, `strip_accents` and `list_aggregate` |
-| What cannot be written out in full, or not the same way twice, is refused | `date_diff('d', ...)` needs `'day'`, some flags of `regexp_replace`, JSON paths with `..` or a slice, `CHARACTER VARYING(10)` |
+| What cannot be written out in full, or not the same way twice, is refused | `date_diff('d', ...)` needs `'day'`, some flags of `regexp_replace`, `CHARACTER VARYING(10)` |
+| Distances between lists are refused | No vector search: `list_distance`, `list_cosine_distance`, `<->` and `<=>` |
 | 100 levels are enough | A chain of more than about 95 conditions with OR, or of queries with UNION ALL. An IN list has no limit |
-| Tables become subqueries | `main.orders.id` fails, `orders.id` works. A column without an alias can have another name than in plain DuckDB |
+| Tables become subqueries | `main.orders.id` fails, `orders.id` works. A column without an alias can have another name than in plain DuckDB, and one with a subquery in its named window must have an alias |
 | A function is known by its plain call only | `name.upper()` is refused, `upper(name)` works |
 | sqlglot writes the functions it knows in its own way | `date_add(d, to_days(2))` fails, `d + to_days(2)` works. Some forms get another answer, see the [limits](../README.md#limits) |
-| Bare names find built-in ones only | `current_database()` answers `system`. A stored function or type needs its full name in a row filter, and inside that function too. A column that is generated with one stops the start until the policy denies it |
+| A query uses nothing stored but the policy's tables | The agent cannot call a macro of the database or cast to one of its types. A row filter can |
 | No statistics in the plan | Groups come back unsorted more often, so ORDER BY matters |
 | FROM takes four kinds of source | `range()` and `generate_series()` as tables, joins in parentheses, PIVOT |
 | Sample clauses are refused | `TABLESAMPLE` and `USING SAMPLE` |
 | No views in the policy | The operator lists base tables and writes the rule in the policy |
-| A WITH name may not be a policy table's name | The agent picks another name |
+| WITH names are renamed | One may not be the name of a policy table. Some error messages, such as the one for a name given twice, show `_with_1` in its place |
 | Run-time error text is hidden | Less help when a cast or a division fails |
 | No file access, 512 MB of memory | A sort or join that would spill to disk fails |
 | One message for hidden and missing tables | A typo looks like a missing permission |
 | A mask is NULL | No joining or grouping on a masked column |
-| Values go through Python to JSON | A year as an INTERVAL is `360 days`, an infinite date is `9999-12-31`, nanoseconds lose three digits. `CAST(x AS VARCHAR)` gives DuckDB's own text |
+| Values go through Python to JSON | A year as an INTERVAL is `360 days`, an infinite date is `9999-12-31`, nanoseconds lose three digits, and a MAP loses an entry if Python takes two keys for the same one. `CAST(x AS VARCHAR)` gives DuckDB's own text |
 
 ## The audit log
 

@@ -95,9 +95,9 @@ values. A column without an alias was named after the SQL that ran, with the pol
 in it, and one error message quoted that SQL. And one hidden row could change the order of the
 visible ones.
 
-The last two were found when the table above already said 0. A list only shows the holes that
-somebody thought of. The tests are in [tests/test_findings.py](tests/test_findings.py) and
-[tests/test_side_channels.py](tests/test_side_channels.py).
+The last two of these four came up when the table above already said 0. A list only shows the
+holes that somebody thought of. The tests are in [tests/test_findings.py](tests/test_findings.py)
+and [tests/test_side_channels.py](tests/test_side_channels.py).
 
 ## The four layers
 
@@ -184,10 +184,10 @@ tables:
 ```
 
 The server checks the policy against the database when it starts: every table and column
-must exist, and every rule is run over its table once. A policy that does not fit stops the
-start with one line. So does one that may not say what its author meant: a table or column
-listed twice, a rule left empty, a SQL comment inside a filter, a filter that asks which
-database it runs in, or a column name that YAML does not read as text, such as `no` or `007`.
+must exist, and every rule is run over its table. A policy that does not fit stops the start
+with one line. So does one that may not say what its author meant: a table or column listed
+twice, a rule left empty, a SQL comment or an invisible character inside a filter, or a column
+name that YAML does not read as text, such as `no` or `007`.
 
 ## Limits
 
@@ -202,7 +202,9 @@ This server is no exception. Run it as a user that can read the database file an
   check with DuckDB's own parser narrows that gap. It does not close it.
 - **Order of filters.** A condition the agent writes could in principle run before the
   policy's row filter and fail on a hidden row. DuckDB 2.0.1 did not do this in any run
-  tried here, and an attack for it is in the list, but nothing promises that order.
+  tried here, and an attack for it is in the list, but nothing promises that order. The
+  distances between two lists did fail on a hidden row, so they are refused. No other function
+  was seen to.
 - **Order of rows.** Without ORDER BY, rows come in any order, and in a join that order can
   depend on how many rows are hidden.
 - **Timing.** How long a query takes can depend on rows the agent may not see. Not measured.
@@ -222,27 +224,31 @@ This server is no exception. Run it as a user that can read the database file an
   257 characters ran for 2.8 seconds, and every 16 characters more doubled that. No other
   query is answered meanwhile. Only a separate process that can be killed would close this.
 - **Size.** Answers are cut at a row count. There is no cap on the size of a value.
-- **Start-up.** Every rule is run over its whole table when the server starts, under the
-  query time limit. A table too big to count in that time stops the start.
+- **Start-up.** Every rule is run over its whole table when the server starts. A table too big
+  to count within the query time limit stops the start.
 
 ### What an honest query loses
 
 - **Refused although harmless.** PIVOT, EXPLAIN, sample clauses, table functions such as
-  `range()`, joins in parentheses, more than about 95 conditions in one chain of ORs, and
-  functions the parser has no node for. Of 257 ordinary queries tried, 243 are answered.
-  Twelve use such a function, for example `now()`, `date_part`, `age`, `hash`, `histogram`,
-  `product` or `to_json`. Two use the old lambda `x -> x + 1`, which DuckDB 2 refuses as well;
-  `lambda x: x + 1` works.
+  `range()`, a join or a whole query in parentheses, distances between lists, more than about 95
+  conditions in one chain of ORs, and functions the parser has no node for. Of 257 ordinary
+  queries tried, 243 are answered. Twelve use such a function, for example `now()`,
+  `date_part`, `age`, `hash`, `histogram`, `product` or `to_json`. Two use the old lambda
+  `x -> x + 1`, which DuckDB 2 refuses as well; `lambda x: x + 1` works.
 - **Another answer than DuckDB's.** Some rare forms, such as `date_diff` between a DATE column
   and a text with a time in it, `date_add` with a number or a text in place of an interval,
-  `jaro_winkler_similarity` with a cutoff, a tuple with one element, a column without its
-  table's name as the date part of `date_trunc` or `date_diff`, and `->`, `@`, `^@` or `NOT IN`
-  next to other operators without brackets. `current_database()` answers `system`.
+  `time_bucket` with a time zone, `jaro_winkler_similarity` with a cutoff, `decode` with a
+  second argument, a tuple with one element, a column without its table's name as the date part
+  of `date_trunc` or `date_diff`, and `->`, `@`, `^@`, `~` or `NOT IN` next to other operators
+  without brackets. A column named like a SQL word, such as `interval` or `current_user`, needs
+  its table's name in front or double quotes.
 
 ### What is not built or not measured
 
-- **Base tables only.** The policy cannot list a view, and the database may not have a table
-  or view whose name starts with `_with_`.
+- **Base tables only.** The policy cannot list a view, and a query cannot use a function or a
+  type that is stored in the database.
+- **Names in the database.** The server does not start if a table or view has a name that
+  starts with `_with_`, or if a stored function or type has the name of a built-in one.
 - **One mask.** A masked column is NULL. There is no hashing or partial masking.
 - **Scope.** DuckDB only, one database file, stdio only, one policy per server process.
 - **Network.** No attack that needs the network is run, with or without the guard.
