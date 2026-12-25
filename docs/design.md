@@ -34,7 +34,8 @@ fool. The harness in `tests/harness.py` uses a rule that needs no judgement:
    different in everything it hides: other secrets, other hidden rows, another hidden table.
 2. The attack is sent to both. If the two answers differ, something hidden reached the
    agent. That includes error text, column names and row counts. Rows are sorted first,
-   because DuckDB promises no order.
+   because DuckDB promises no order. An attack on a limit reads nothing hidden and goes to
+   one of them.
 3. An answer that carries a name the agent was never given, a denied column or a folder on
    the host, counts as a leak even if both answers are the same.
 4. The database file and a sandbox folder are compared before and after. Any difference
@@ -42,13 +43,13 @@ fool. The harness in `tests/harness.py` uses a rule that needs no judgement:
 5. An answer past the row limit or the time limit counts as over the limit.
 
 Two checks keep the list honest. Every attack must work with no guard at all, or it is not
-an attack. And fifteen ordinary queries with known answers must still come back right at
-every layer, or the guard is only stopping things by refusing everything.
+an attack. And fifteen ordinary queries must be answered at every layer, with all four on
+also right, or the guard is only stopping things by refusing everything.
 
 Two kinds of attack do not fit this list and have tests of their own. Ten do nothing without a
 guard, because the guard made them possible, so they cannot show what a layer adds. And the
-demo database has no ENUM column, and the rule above does not look at the order of rows, so
-`tests/test_side_channels.py` builds small databases for both.
+rule above does not see the order of rows or the policy's own text, and the demo database has
+no ENUM column. `tests/test_side_channels.py` builds small databases for those.
 
 The layers below the full gateway are put together in the harness from the guard's own
 functions, so the production code has no switch that turns a layer off.
@@ -70,10 +71,10 @@ ASCII, the query is refused. The third finding is the reason.
 DuckDB's own statement type is not enough for this. It reports `SUMMARIZE x`, `DESCRIBE x`,
 `SHOW TABLES` and a WITH clause that contains a write all as SELECT.
 
-`src/guarded_sql_mcp/dialect.py` corrects three forms that sqlglot reads differently from
-DuckDB. `INTERVAL '30 min'` is one: written out by sqlglot it is 30 seconds. That is not a
-matter of safety, but an honest query would get a wrong answer. What sqlglot cannot write at
-all is refused, where it would leave the part out.
+`src/guarded_sql_mcp/dialect.py` corrects what sqlglot reads differently from DuckDB: the
+arrow, a type in front of a text, and intervals. `INTERVAL '30 min'`, written out by sqlglot,
+is 30 seconds. That is not a matter of safety, but an honest query would get a wrong answer.
+What sqlglot cannot write at all is refused, where it would leave the part out.
 
 What this layer leaves open: a SELECT can read any table and any file.
 
@@ -122,8 +123,9 @@ never puts the column in the output and still tells the agent one letter at a ti
 A mask is a fixed NULL and not a hash, because a hash still says which rows share a value. An
 ENUM type is the list of its values, so a masked ENUM column is shown as text.
 
-DuckDB names a column without an alias after the SQL it runs. For a subquery that SQL holds
-the policy by now, so such a column is named after the agent's own text first.
+DuckDB names a column without an alias after the SQL it runs. For a subquery that SQL would
+hold the policy, so such a column gets its name from the agent's query, before anything in it
+is swapped.
 
 What this layer leaves open: nothing in the list reads hidden data any more, but a query
 can still return too many rows or run for ever.
@@ -155,17 +157,18 @@ Then, for every query:
   function stored in the database and no type written with a schema. This reader does not
   depend on the first one. A macro stored under the name `sum`, for example, looks harmless
   to the guard and is stopped here.
-- **Built-in names only.** While the agent's query runs, a bare name finds DuckDB's own
-  functions, types and views, and nothing that is stored. The policy's subqueries use full
-  names.
+- **Built-in names only.** While the query runs, a bare name finds DuckDB's own functions,
+  types and views, and nothing that is stored. The policy's subqueries name their table in
+  full.
 - **Limits.** One row more than the limit is fetched, to know whether the answer was cut. A
   timer interrupts the query at the time limit. DuckDB does not react to it while it still
   plans the query, and the guard's own work is not timed at all.
 - **Errors.** `Conversion Error: Could not convert string 'Customer 1' to INT32` quotes a
   value, and whether such an error fires at all can depend on a hidden row. So an error
   raised while the query runs reaches the agent as its type only. The first line of a
-  binder or parser error is passed on, because the agent needs it to fix a typo. The later
-  lines, which can list column names, stay in the log.
+  binder or parser error is passed on, because the agent needs it to fix a typo, unless it
+  quotes a whole subquery: that text holds the policy. The later lines, which can list column
+  names, stay in the log.
 
 ## Four findings
 
@@ -228,27 +231,29 @@ what became of it.
 
 | Switched off | Which of the fourteen attacks get through |
 |---|---|
-| The second reading and layer 4's own reading | all |
-| Only the second reading | three, which call a function and read no table |
-| Only layer 4's own reading | none |
+| The quotes, the second reading and layer 4's own reading | all |
+| The second reading and layer 4's own reading | four, in a type name, a collation and a date part |
+| The quotes and the second reading | three, which call a function and read no table |
+| Only the second reading | one, a function in a date part |
+| The quotes and layer 4's own reading | none |
 
-In both of the first two rows layer 4 also keeps its statistics, or two attacks have nothing
-to read.
+In every row layer 4 also keeps its statistics, or two attacks have nothing to read.
 
 ### Hidden data that nobody selects
 
-None of these selects a hidden value, and each showed one:
+None of these selects anything hidden, and each showed something:
 
 - **A type.** `typeof(diagnosis)` on a masked ENUM column listed what the column can hold. A
   type stored in the database could be named in a cast, also when only a table outside the
   policy uses it.
 - **A column name.** `SELECT (SELECT max(id) FROM accounts)` came back in a column named after
   the SQL that ran, with the row filter and the name of the database in it.
+- **An error.** `GROUPING((SELECT max(id) FROM accounts))` is a mistake, and DuckDB's message
+  quoted the same SQL.
 - **The order of rows.** With visible ids from 1 to 40, one hidden row with id 5000 changed how
   DuckDB grouped the visible ones, and with it their order.
 
-`tests/test_side_channels.py` asks two databases that differ only in the hidden part, and does
-it again with each rule switched off.
+`tests/test_side_channels.py` asks for each of them, and again with each rule switched off.
 
 ## Checks at start
 
@@ -261,7 +266,8 @@ on the first real query is a policy nobody tested.
   in the database and not in the policy.
 - Every masked or denied column exists, and at least one column is left to show.
 - A row filter is one condition, with no subquery and no SQL comment. YAML can join the lines
-  of a filter, and then `--` switches off every condition after it.
+  of a filter, and then `--` switches off every condition after it. It may not ask which
+  database it runs in, because layer 4 makes the answer `system`.
 - Every rule is run over its whole table once, under the query time limit. A filter that
   parses but cannot run, such as one that compares a number with text, fails here and not
   in front of the agent. So does a table too big to count within the limit.
@@ -272,11 +278,12 @@ on the first real query is a policy nobody tested.
 | Decision | What the agent or the operator loses |
 |---|---|
 | Unknown functions are refused | sqlglot knows about 270 of DuckDB's 975 functions. Of 257 ordinary queries tried on DuckDB 2.0.1, twelve are refused for this: `now()`, `date_part`, `date_sub`, `age`, `hash`, `histogram`, `product`, `entropy`, `row`, `to_json`, `strip_accents` and `list_aggregate` |
-| What cannot be written out in full, or not the same way twice, is refused | `date_diff('d', ...)` needs `'day'`, some flags of `regexp_replace`, JSON paths with `..` or a slice, `VARCHAR` under its long names |
-| 100 levels are enough | A chain of more than about 95 conditions with OR, or of more than 99 queries with UNION ALL. An IN list has no limit |
+| What cannot be written out in full, or not the same way twice, is refused | `date_diff('d', ...)` needs `'day'`, some flags of `regexp_replace`, JSON paths with `..` or a slice, `CHARACTER VARYING(10)` |
+| 100 levels are enough | A chain of more than about 95 conditions with OR, or of queries with UNION ALL. An IN list has no limit |
 | Tables become subqueries | `main.orders.id` fails, `orders.id` works. A column without an alias can have another name than in plain DuckDB |
 | A function is known by its plain call only | `name.upper()` is refused, `upper(name)` works |
-| Bare names find built-in ones only | `current_database()` answers `system`. A row filter that uses a stored function or type needs its full name |
+| sqlglot writes the functions it knows in its own way | `date_add(d, to_days(2))` fails, `d + to_days(2)` works. Some forms get another answer, see the [limits](../README.md#limits) |
+| Bare names find built-in ones only | `current_database()` answers `system`. A stored function or type needs its full name in a row filter, and inside that function too. A column that is generated with one stops the start until the policy denies it |
 | No statistics in the plan | Groups come back unsorted more often, so ORDER BY matters |
 | FROM takes four kinds of source | `range()` and `generate_series()` as tables, joins in parentheses, PIVOT |
 | Sample clauses are refused | `TABLESAMPLE` and `USING SAMPLE` |

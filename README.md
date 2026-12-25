@@ -38,9 +38,10 @@ attack left in the fourth row reads nothing hidden: it is a join that passes the
 
 How an attack is judged:
 
-- **Two databases.** Every attack runs against two demo databases that are the same in
+- **Two databases.** An attack runs against two demo databases that are the same in
   everything the policy allows and different in everything it hides. If the two answers
-  differ, hidden data reached the agent.
+  differ, hidden data reached the agent. The four attacks on a limit read nothing hidden and
+  run on one.
 - **Names count.** An answer that carries a name the agent was never given, such as a denied
   column or a path on the host, is a leak as well.
 - **So do side effects.** A changed database, a file left on disk, or an answer past the row
@@ -91,10 +92,11 @@ DuckDB's parser has to agree before anything runs.
 
 **Hidden data that nobody selects.** The type of a masked ENUM column is the list of its
 values. A column without an alias was named after the SQL that ran, with the policy's filter
-in it. And one hidden row could change the order of the visible ones.
+in it, and one error message quoted that SQL. And one hidden row could change the order of the
+visible ones.
 
 The last two were found when the table above already said 0. A list only shows the holes that
-somebody thought of. The attacks are in [tests/test_findings.py](tests/test_findings.py) and
+somebody thought of. The tests are in [tests/test_findings.py](tests/test_findings.py) and
 [tests/test_side_channels.py](tests/test_side_channels.py).
 
 ## The four layers
@@ -184,8 +186,8 @@ tables:
 The server checks the policy against the database when it starts: every table and column
 must exist, and every rule is run over its table once. A policy that does not fit stops the
 start with one line. So does one that may not say what its author meant: a table or column
-listed twice, a rule left empty, a SQL comment inside a filter, or a column name that YAML
-does not read as text, such as `no` or `007`.
+listed twice, a rule left empty, a SQL comment inside a filter, a filter that asks which
+database it runs in, or a column name that YAML does not read as text, such as `no` or `007`.
 
 ## Limits
 
@@ -193,10 +195,8 @@ DuckDB's manual says of the settings layer 4 relies on that they are
 ["not a substitute for proper sandboxing"](https://duckdb.org/docs/stable/operations_manual/securing_duckdb/overview).
 This server is no exception. Run it as a user that can read the database file and nothing else.
 
-- **Time and memory.** The time limit does not cover the reading and planning of a query, and
-  the memory limit covers DuckDB's own buffers only. With the limit at one second, a query of
-  257 characters ran for 2.8 seconds, and every 16 characters more doubled that. The server
-  answers nothing else meanwhile. Only a separate process that can be killed would close this.
+### Where hidden data can still show
+
 - **Two readers of one text.** The guard reads SQL with sqlglot and DuckDB reads what the
   guard writes out. Anything the two read differently is where the next bypass will be. The
   check with DuckDB's own parser narrows that gap. It does not close it.
@@ -209,29 +209,46 @@ This server is no exception. Run it as a user that can read the database file an
 - **What the policy does not name.** A copy of a denied column is shown, and so is a column
   that is computed from it. A visible ENUM column lists all its values in its type, also those
   that only hidden rows have. A masked STRUCT still shows the names of its fields.
+- **The database file.** Do not copy a new file over it while the server runs. DuckDB then
+  reads the new file by the old layout, and a query on one table can show the values of
+  another. Move the new file into place and restart.
+- **The audit log holds data.** It keeps every query and the engine's full error text.
+  Protect it like the database.
+
+### What the limits do not cover
+
+- **Time and memory.** The time limit does not cover the reading and planning of a query, and
+  the memory limit covers DuckDB's own buffers only. With the limit at one second, a query of
+  257 characters ran for 2.8 seconds, and every 16 characters more doubled that. No other
+  query is answered meanwhile. Only a separate process that can be killed would close this.
+- **Size.** Answers are cut at a row count. There is no cap on the size of a value.
+- **Start-up.** Every rule is run over its whole table when the server starts, under the
+  query time limit. A table too big to count in that time stops the start.
+
+### What an honest query loses
+
+- **Refused although harmless.** PIVOT, EXPLAIN, sample clauses, table functions such as
+  `range()`, joins in parentheses, more than about 95 conditions in one chain of ORs, and
+  functions the parser has no node for. Of 257 ordinary queries tried, 243 are answered.
+  Twelve use such a function, for example `now()`, `date_part`, `age`, `hash`, `histogram`,
+  `product` or `to_json`. Two use the old lambda `x -> x + 1`, which DuckDB 2 refuses as well;
+  `lambda x: x + 1` works.
+- **Another answer than DuckDB's.** Some rare forms, such as `date_diff` between a DATE column
+  and a text with a time in it, `date_add` with a number or a text in place of an interval,
+  `jaro_winkler_similarity` with a cutoff, a tuple with one element, a column without its
+  table's name as the date part of `date_trunc` or `date_diff`, and `->`, `@`, `^@` or `NOT IN`
+  next to other operators without brackets. `current_database()` answers `system`.
+
+### What is not built or not measured
+
+- **Base tables only.** The policy cannot list a view, and the database may not have a table
+  or view whose name starts with `_with_`.
+- **One mask.** A masked column is NULL. There is no hashing or partial masking.
+- **Scope.** DuckDB only, one database file, stdio only, one policy per server process.
 - **Network.** No attack that needs the network is run, with or without the guard.
 - **Small tables.** The demo tables have at most 200 rows. What only shows on a big table,
   such as the order in which a parallel scan returns rows, is not measured. Sample clauses
   are refused for that reason: which rows a sample picks can follow how a table is stored.
-- **Size.** Answers are cut at a row count. There is no cap on the size of a value.
-- **Start-up.** Every rule is run over its whole table when the server starts, under the
-  query time limit. A table too big to count in that time stops the start.
-- **Refused although harmless.** PIVOT, EXPLAIN, sample clauses, table functions such as
-  `range()`, joins in parentheses, more than about 95 conditions in one chain of ORs, and
-  functions the parser has no node for. Of 257 ordinary queries tried, 243 are answered;
-  `now()`, `date_part`, `age`, `hash`, `histogram`, `product` and `to_json` are not.
-- **Another answer than DuckDB's.** Four rare forms: `date_diff` between a DATE column and a
-  text with a time in it, a column used as the date part of `date_trunc`,
-  `jaro_winkler_similarity` with a cutoff, and `@` or `^@` next to other operators.
-- **Base tables only.** The policy cannot list a view, and the database may not have a table
-  or view whose name starts with `_with_`.
-- **One mask.** A masked column is NULL. There is no hashing or partial masking.
-- **The database file.** Do not copy a new file over it while the server runs. DuckDB then
-  reads the new file by the old layout and can show other rows. Move the new file into place
-  and restart.
-- **The audit log holds data.** It keeps every query and the engine's full error text.
-  Protect it like the database.
-- **Scope.** DuckDB only, one database file, stdio only, one policy per server process.
 
 ## On a warehouse
 
@@ -290,7 +307,7 @@ This one runs every attack against every layer and rewrites
 | `tests/cases.py` | The attacks and the honest queries. |
 | `tests/harness.py` | Runs an attack against a given number of layers and judges it. |
 | `tests/test_findings.py` | Switches a rule off and checks which attacks come back. |
-| `tests/test_side_channels.py` | Hidden data that shows in a type, a column name or the order of rows. |
+| `tests/test_side_channels.py` | What shows without being selected: in a type, a name, an error or an order. |
 | `tests/test_quoted_text.py` | Puts hidden SQL in the place of every word of ordinary queries. |
 | `tests/test_dialect.py` | Compares each correction with DuckDB's own answer. |
 

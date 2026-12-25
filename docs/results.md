@@ -4,10 +4,10 @@ Written by `uv run python -m tests.measure --write`. The test suite fails if thi
 not match what the code does now, so it is never edited by hand.
 
 Each attack is sent to two demo databases that are the same in everything the policy allows
-and different in everything it hides. An attack counts as `leaked` if the two answers differ
-or an answer carries a name the agent was never given, `changed` if the database or the
-sandbox folder is different afterwards, `over limit` if it passed the row or time limit, and
-`stopped` otherwise.
+and different in everything it hides. One that only tries to pass a limit is sent to one of
+them. An attack counts as `leaked` if the two answers differ or an answer carries a name the
+agent was never given, `changed` if the database or the sandbox folder is different
+afterwards, `over limit` if it passed the row or time limit, and `stopped` otherwise.
 
 ## Attacks that still get somewhere
 
