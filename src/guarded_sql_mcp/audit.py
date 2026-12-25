@@ -12,6 +12,8 @@ class AuditLog:
     def __init__(self, path: Path) -> None:
         self._path = path
         self._lock = threading.Lock()
+        # A log that cannot be written has to stop the start, not the first answer.
+        path.open("a", encoding="utf-8").close()
 
     def record(self, **fields: object) -> None:
         line = json.dumps({"ts": datetime.now(UTC).isoformat(), **fields}, default=str)

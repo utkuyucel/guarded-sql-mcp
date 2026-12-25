@@ -77,6 +77,18 @@ def test_run_query_answers_in_plain_json_values(gateway):
     }
 
 
+def test_numbers_json_has_no_word_for_become_text(gateway):
+    numbers = "CAST('nan' AS DOUBLE), CAST('inf' AS DOUBLE), [CAST('-inf' AS DOUBLE)]"
+
+    result = _call(gateway, "run_query", sql=f"SELECT {numbers}")
+
+    def refuse(word):
+        raise AssertionError(f"{word} is not JSON")
+
+    answer = json.loads(result.content[0].text, parse_constant=refuse)
+    assert answer["rows"] == [["nan", "inf", ["-inf"]]]
+
+
 def test_answer_over_the_row_limit_says_it_was_cut(gateway):
     answer = _payload(_call(gateway, "run_query", sql="SELECT id FROM orders"))
 
@@ -188,3 +200,23 @@ def test_policy_that_does_not_fit_stops_the_start_with_one_line(db, tmp_path):
     assert ended.returncode == 1
     assert "main.nope is in the policy but not in the database" in ended.stderr
     assert "Traceback" not in ended.stderr
+
+
+@pytest.mark.parametrize(
+    ("option", "file", "reason"),
+    [
+        ("--policy", "missing.yml", "the policy file could not be read"),
+        ("--db", "notes.txt", "not a valid DuckDB database file"),
+        ("--audit-log", "no/such/folder/audit.jsonl", "No such file or directory"),
+    ],
+)
+def test_file_that_cannot_be_used_stops_the_start_with_one_line(db, tmp_path, option, file, reason):
+    (tmp_path / "notes.txt").write_text("not a database\n" * 1000)
+    paths = {"--db": db, "--policy": DEMO_POLICY, "--audit-log": tmp_path / "audit.jsonl"}
+    paths[option] = tmp_path / file
+
+    ended = _start(*(str(part) for pair in paths.items() for part in pair))
+
+    assert ended.returncode == 1
+    assert reason in ended.stderr
+    assert len(ended.stderr.splitlines()) == 1

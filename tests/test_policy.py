@@ -67,6 +67,61 @@ def test_names_are_matched_without_regard_to_case():
     assert policy.tables[("main", "customers")].masked == frozenset({"email"})
 
 
+RULES = "limits: {max_rows: 10, timeout_seconds: 2}\ntables:\n"
+
+
+@pytest.mark.parametrize(
+    "tables",
+    [
+        # Of two equal keys YAML keeps the last. Here that one has no rule.
+        "  main.customers: {row_filter: tenant = 1}\n  main.customers: {}\n",
+        "  main.customers: {row_filter: tenant = 1}\n  Main.Customers: {}\n",
+        "  main.customers:\n    columns: {email: mask}\n    columns: {phone: deny}\n",
+        "  main.customers:\n    columns: {email: deny, email: mask}\n",
+        "  main.customers: {}\ntables:\n  main.orders: {}\n",
+        # The merged mask loses to the columns written next to it.
+        "  main.orders: &base\n    columns: {email: mask}\n"
+        "  main.customers:\n    <<: *base\n    columns: {phone: deny}\n",
+    ],
+)
+def test_rule_that_is_written_twice_is_an_error(tmp_path, tables):
+    path = tmp_path / "policy.yml"
+    path.write_text(RULES + tables)
+
+    with pytest.raises(PolicyError, match="twice|more than once"):
+        load_policy(path)
+
+
+def test_rules_shared_with_a_yaml_merge_are_kept(tmp_path):
+    path = tmp_path / "policy.yml"
+    path.write_text(
+        RULES + "  main.orders: &base {columns: {email: mask}}\n"
+        "  main.customers: {<<: *base, row_filter: tenant = 1}\n"
+    )
+
+    customers = load_policy(path).tables[("main", "customers")]
+
+    assert (customers.masked, customers.row_filter) == (frozenset({"email"}), "tenant = 1")
+
+
+@pytest.mark.parametrize("key", ["row_filter", "columns"])
+def test_rule_left_empty_is_an_error(key):
+    # Somebody began to write a rule. "No rule" would show every row and every value.
+    with pytest.raises(PolicyError, match=f"{key} is empty"):
+        parse_policy(_raw(**{key: None}))
+
+
+def test_policy_file_that_cannot_be_used_is_a_policy_error(tmp_path):
+    broken, not_text = tmp_path / "broken.yml", tmp_path / "not_text.yml"
+    broken.write_text("limits: [\n")
+    not_text.write_bytes(b"\xff\xfe\x00")
+
+    for path in (tmp_path / "missing.yml", tmp_path, broken, not_text):
+        with pytest.raises(PolicyError) as error:
+            load_policy(path)
+        assert "\n" not in str(error.value)
+
+
 def test_empty_table_entry_means_no_restriction_inside_the_table():
     raw = {"limits": {"max_rows": 10, "timeout_seconds": 2}, "tables": {"main.orders": None}}
 
@@ -81,10 +136,15 @@ def test_empty_table_entry_means_no_restriction_inside_the_table():
         {"max_rows": "10", "timeout_seconds": 2},
         {"max_rows": True, "timeout_seconds": 2},
         {"max_rows": 10},
+        {"max_rows": 10, "timeout_seconds": float("inf")},
+        {"max_rows": 10, "timeout_seconds": float("nan")},
+        {"max_rows": 10, "timeout_seconds": 1e200},
+        {"max_rows": 10**30, "timeout_seconds": 2},
     ],
 )
-def test_limits_must_be_positive_numbers(limits):
-    # A zero or missing limit would mean "no limit" to the engine.
+def test_limits_must_be_positive_numbers_that_can_be_kept(limits):
+    # A zero or missing limit would mean "no limit" to the engine. So would a time that is too
+    # long for a timer: it never fires.
     with pytest.raises(PolicyError):
         parse_policy({"limits": limits, "tables": {}})
 

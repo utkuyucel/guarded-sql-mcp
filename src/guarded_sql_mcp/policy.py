@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,6 +17,8 @@ TableKey = tuple[str, str]
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _ACTIONS = ("mask", "deny")
+# The longest wait Python can time. A timer set above it never fires.
+_HIGHEST_LIMIT = threading.TIMEOUT_MAX
 
 
 @dataclass(frozen=True)
@@ -60,8 +63,10 @@ def _mapping(value: object, where: str, allowed: tuple[str, ...] | None = None) 
 
 def _positive(limits: dict, key: str) -> int | float:
     value = limits.get(key)
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
-        raise PolicyError(f"limits.{key} must be a number above zero")
+    is_number = isinstance(value, (int, float)) and not isinstance(value, bool)
+    # Written this way round, "not a number" (.nan) is refused as well.
+    if not is_number or not 0 < value <= _HIGHEST_LIMIT:
+        raise PolicyError(f"limits.{key} must be a number above zero, up to {_HIGHEST_LIMIT:.0f}")
     return value
 
 
@@ -93,6 +98,10 @@ def _table(full_name: object, raw: object) -> TableRule:
         raise PolicyError(f"table name {full_name!r} must look like schema.table")
     where = f"tables.{full_name}"
     entry = _mapping(raw, where, ("row_filter", "columns"))
+    for key, value in entry.items():
+        if value is None:
+            # A rule somebody began to write. Reading it as "no rule" would show everything.
+            raise PolicyError(f"{where}.{key} is empty; leave the line out if there is no rule")
     row_filter = entry.get("row_filter")
     if row_filter is not None and not isinstance(row_filter, str):
         raise PolicyError(f"{where}.row_filter must be text")
@@ -109,13 +118,37 @@ def _table(full_name: object, raw: object) -> TableRule:
 def parse_policy(raw: object) -> Policy:
     """Turn the loaded YAML into a policy, refusing anything it does not understand."""
     top = _mapping(raw, "the policy", ("limits", "tables"))
-    rules = [_table(name, entry) for name, entry in _mapping(top.get("tables"), "tables").items()]
-    return Policy(
-        limits=_limits(top.get("limits")),
-        tables=MappingProxyType({rule.key: rule for rule in rules}),
-    )
+    rules: dict[TableKey, TableRule] = {}
+    for name, entry in _mapping(top.get("tables"), "tables").items():
+        rule = _table(name, entry)
+        if rule.key in rules:
+            raise PolicyError(f"tables lists {'.'.join(rule.key)} more than once")
+        rules[rule.key] = rule
+    return Policy(limits=_limits(top.get("limits")), tables=MappingProxyType(rules))
+
+
+class _Loader(yaml.SafeLoader):
+    """Refuses a key written twice. YAML keeps the last one and drops the first with its rules."""
+
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict:
+        # Bring in what "<<" merges first, so that a merged rule cannot be dropped either.
+        self.flatten_mapping(node)
+        seen: set[str] = set()
+        for key in (key for key, _ in node.value if isinstance(key, yaml.ScalarNode)):
+            if key.value in seen:
+                line = key.start_mark.line + 1
+                raise PolicyError(f"the policy has {key.value} twice, again on line {line}")
+            seen.add(key.value)
+        return super().construct_mapping(node, deep)
 
 
 def load_policy(path: Path) -> Policy:
-    with path.open(encoding="utf-8") as handle:
-        return parse_policy(yaml.safe_load(handle))
+    try:
+        with path.open(encoding="utf-8") as handle:
+            raw = yaml.load(handle, _Loader)
+    except (OSError, UnicodeDecodeError) as error:
+        raise PolicyError(f"the policy file could not be read: {error}") from error
+    except yaml.YAMLError as error:
+        reason = " ".join(str(error).split())
+        raise PolicyError(f"the policy file is not valid YAML: {reason}") from error
+    return parse_policy(raw)

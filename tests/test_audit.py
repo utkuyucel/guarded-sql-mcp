@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from guarded_sql_mcp.audit import AuditLog
 
 
@@ -33,3 +35,8 @@ def test_text_with_line_breaks_stays_on_one_line(tmp_path):
     AuditLog(path).record(sql="SELECT 1\n-- second line")
 
     assert len(path.read_text().splitlines()) == 1
+
+
+def test_log_that_cannot_be_written_is_an_error_at_once(tmp_path):
+    with pytest.raises(OSError, match="No such file or directory"):
+        AuditLog(tmp_path / "no" / "such" / "folder" / "audit.jsonl")

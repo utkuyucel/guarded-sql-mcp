@@ -8,9 +8,11 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import sys
 from pathlib import Path
 
+import duckdb
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
@@ -29,6 +31,9 @@ READ_ONLY = ToolAnnotations(read_only_hint=True)
 
 def _plain(value: object) -> object:
     """A value as JSON can carry it. Dates, decimals and the like become text."""
+    if isinstance(value, float) and not math.isfinite(value):
+        # JSON has no word for NaN or infinity, and one of them makes the answer unreadable.
+        return str(value)
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
     if isinstance(value, (list, tuple)):
@@ -111,8 +116,9 @@ def main() -> None:
     logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(levelname)s %(message)s")
     try:
         gateway = Gateway.open(args.db, load_policy(args.policy), AuditLog(args.audit_log))
-    except PolicyError as error:
-        sys.exit(f"guarded-sql-mcp: {error}")
+    except (PolicyError, duckdb.Error, OSError) as error:
+        first_line, _, _ = str(error).partition("\n")
+        sys.exit(f"guarded-sql-mcp: {first_line}")
     try:
         build_server(gateway).run()
     finally:
