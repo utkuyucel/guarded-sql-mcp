@@ -151,6 +151,11 @@ TOP_ID = "SELECT (SELECT max(id) FROM accounts)"
         ("SELECT 1 = ANY([(SELECT 1 FROM accounts)])", '1 = ANY([(SELECT 1 FROM "accounts")])'),
         ("SELECT (SELECT max(id) FROM accounts) AS top", "top"),
         ("SELECT max(id) FROM accounts", "max(id)"),
+        # In a FILTER condition COLUMNS does not make several columns of one.
+        (
+            "SELECT count(*) FILTER (COLUMNS('i') > (SELECT 1 FROM accounts)) FROM accounts",
+            "COUNT(*) FILTER(WHERE COLUMNS('i') > (SELECT 1 FROM \"accounts\"))",
+        ),
         # COLUMNS stands for columns that have names of their own.
         ("SELECT COLUMNS('i') + (SELECT 1 FROM accounts) FROM accounts", "id"),
         ("SELECT max(COLUMNS(*)) + (SELECT 1 FROM accounts) FROM accounts", "id"),

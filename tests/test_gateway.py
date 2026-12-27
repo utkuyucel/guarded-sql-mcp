@@ -254,6 +254,12 @@ def test_without_that_check_a_word_reads_a_hidden_table(db, tmp_path, monkeypatc
         gateway.close()
 
 
+def test_describe_table_takes_no_other_letter_for_the_one_in_the_name(gateway):
+    assert gateway.describe_table("ORDERS")["table"] == "main.orders"
+    with pytest.raises(Rejected):
+        gateway.describe_table("order\N{LATIN SMALL LETTER LONG S}")
+
+
 def test_list_and_describe_calls_are_written_to_the_audit_log(gateway, tmp_path):
     gateway.list_tables()
     gateway.describe_table("orders")

@@ -84,7 +84,7 @@
 <rect x="606" y="739.5" width="40" height="40" rx="11" fill="#FFE4E6"/>
 <g transform="translate(626 759.5)" fill="none" stroke="#BE123C" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle r="9"/><path d="M-3.4 -3.4 L3.4 3.4 M3.4 -3.4 L-3.4 3.4"/></g>
 <text x="660" y="758.5" font-size="19" font-weight="600" fill="#0F172A">Refused</text>
-<text x="660" y="783.5" font-size="16" fill="#475569">A macro that reads api_keys</text>
+<text x="660" y="783.5" font-size="16" fill="#475569">A macro stored as safe_add()</text>
 <rect x="528" y="753" width="40" height="24" rx="12" fill="#FFE4E6" stroke="#FDA4AF"/>
 <text x="548" y="769.5" font-size="13" font-weight="700" fill="#9F1239" text-anchor="middle">No</text>
 <path d="M282 815 V868" class="wire"/>

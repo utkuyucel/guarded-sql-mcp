@@ -3,6 +3,7 @@
 import re
 
 import pytest
+import yaml
 from sqlglot import exp
 
 from guarded_sql_mcp import guard
@@ -636,6 +637,17 @@ def test_mask_keeps_the_type_in_the_databases_own_words():
     assert view.sql.startswith('SELECT CAST(NULL AS TIMESTAMPTZ_NS) AS "email" FROM')
 
 
+def test_columns_are_told_apart_the_way_duckdb_does_it():
+    # Like the names of tables: "Email" is email, and "É" is not "é".
+    columns = (("É", "INTEGER"), ("é", "INTEGER"), ("Email", "VARCHAR"))
+    table = TableInfo("demo", "main", "customers", columns)
+    policy = _policy_for_customers(columns={"é": "mask", "email": "deny"})
+
+    view = guard.build_views(policy, {("main", "customers"): table})[("main", "customers")]
+
+    assert [(column.name, column.masked) for column in view.columns] == [("É", False), ("é", True)]
+
+
 def _policy_for_customers(**rule):
     limits = {"max_rows": 10, "timeout_seconds": 1}
     return parse_policy({"limits": limits, "tables": {"main.customers": rule}})
@@ -678,17 +690,19 @@ def test_row_filter_with_a_sql_comment_is_a_policy_error(comment):
         guard.build_views(policy, CATALOG)
 
 
-@pytest.mark.parametrize("character", ["\b", "\N{NO-BREAK SPACE}", "\N{PARAGRAPH SEPARATOR}"])
-def test_row_filter_with_an_invisible_character_is_a_policy_error(character):
-    # In double quotes YAML makes these of \b, \_ and \P. The filter would then hide nothing.
-    policy = _policy_for_customers(row_filter=f"NOT regexp_matches(name, '{character}secret')")
+@pytest.mark.parametrize("escape", [r"\b", r"\_", r"\P", r"\L", r"\N", r"\0", r"\x7f", r"\ud800"])
+def test_row_filter_with_what_yaml_makes_of_an_escape_is_a_policy_error(escape):
+    # A backspace or a no-break space in the pattern, and the filter would hide nothing.
+    row_filter = yaml.safe_load(f'''"NOT regexp_matches(name, '{escape}secret')"''')
 
-    with pytest.raises(PolicyError, match="invisible character"):
-        guard.build_views(policy, CATALOG)
+    with pytest.raises(PolicyError, match="in double quotes YAML makes such a character"):
+        guard.build_views(_policy_for_customers(row_filter=row_filter), CATALOG)
 
 
 def test_row_filter_may_have_several_lines_and_any_letters():
-    row_filter = "tenant = 'acme'\n\tAND name <> 'Köln 東京'\r\n"
+    # With a wide space, a joiner between two Persian letters and one inside an emoji.
+    names = "('Köln', '東京\u3000本社', 'می\u200cخواهم', '\U0001f469\u200d\U0001f4bb')"
+    row_filter = f"tenant = 'acme'\n\tAND name IN {names}\r\n"
 
     view = guard.build_views(_policy_for_customers(row_filter=row_filter), CATALOG)
 

@@ -186,8 +186,8 @@ tables:
 The server checks the policy against the database when it starts: every table and column
 must exist, and every rule is run over its table. A policy that does not fit stops the start
 with one line. So does one that may not say what its author meant: a table or column listed
-twice, a rule left empty, a SQL comment or an invisible character inside a filter, or a column
-name that YAML does not read as text, such as `no` or `007`.
+twice, a rule left empty, a filter with a SQL comment or with a `\b` that YAML has turned into a
+backspace, or a column name that YAML does not read as text, such as `no` or `007`.
 
 ## Limits
 
@@ -230,18 +230,19 @@ This server is no exception. Run it as a user that can read the database file an
 ### What an honest query loses
 
 - **Refused although harmless.** PIVOT, EXPLAIN, sample clauses, table functions such as
-  `range()`, a join or a whole query in parentheses, distances between lists, more than about 95
-  conditions in one chain of ORs, and functions the parser has no node for. Of 257 ordinary
-  queries tried, 243 are answered. Twelve use such a function, for example `now()`,
-  `date_part`, `age`, `hash`, `histogram`, `product` or `to_json`. Two use the old lambda
-  `x -> x + 1`, which DuckDB 2 refuses as well; `lambda x: x + 1` works.
+  `range()`, a join or a whole query in parentheses, distances between lists, `time_bucket` with
+  a time zone in quotes, more than about 95 conditions in one chain of ORs, and functions the
+  parser has no node for. Of 257 ordinary queries tried, 243 are answered. Twelve use such a
+  function, for example `now()`, `date_part`, `age`, `hash`, `histogram`, `product` or
+  `to_json`. Two use the old lambda `x -> x + 1`, which DuckDB 2 refuses as well;
+  `lambda x: x + 1` works.
 - **Another answer than DuckDB's.** Some rare forms, such as `date_diff` between a DATE column
   and a text with a time in it, `date_add` with a number or a text in place of an interval,
-  `time_bucket` with a time zone, `jaro_winkler_similarity` with a cutoff, `decode` with a
-  second argument, a tuple with one element, a column without its table's name as the date part
-  of `date_trunc` or `date_diff`, and `->`, `@`, `^@`, `~` or `NOT IN` next to other operators
-  without brackets. A column named like a SQL word, such as `interval` or `current_user`, needs
-  its table's name in front or double quotes.
+  `jaro_winkler_similarity` with a cutoff, `decode` with a second argument, a tuple with one
+  element, a column without its table's name as the date part of `date_trunc` or `date_diff`,
+  and `->`, `@`, `^@`, `~` or `NOT IN` next to other operators without brackets. A column named
+  like a SQL word, such as `interval` or `current_user`, needs its table's name in front or
+  double quotes.
 
 ### What is not built or not measured
 
@@ -294,7 +295,7 @@ the bypasses it found, and the limits written down.
 uv run pytest
 ```
 
-This takes about two minutes.
+This takes about three minutes.
 
 ```bash
 uv run python -m tests.measure --write

@@ -9,7 +9,7 @@ from guarded_sql_mcp import guard
 from guarded_sql_mcp.audit import AuditLog
 from guarded_sql_mcp.engine import Engine, QueryResult
 from guarded_sql_mcp.errors import PolicyError, QueryFailed, Rejected
-from guarded_sql_mcp.policy import Policy, TableKey
+from guarded_sql_mcp.policy import Policy, TableKey, fold
 
 Views = Mapping[TableKey, guard.TableView]
 
@@ -69,7 +69,7 @@ class Gateway:
         ]
 
     def describe_table(self, name: str) -> dict:
-        schema, _, table = name.lower().rpartition(".")
+        schema, _, table = fold(name).rpartition(".")
         key = (schema or guard.DEFAULT_SCHEMA, table)
         view = self._views.get(key)
         if view is None:

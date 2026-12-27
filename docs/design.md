@@ -268,17 +268,19 @@ on the first real query is a policy nobody tested.
 - Every table exists and is a base table. A view is refused: what it reads is decided
   in the database and not in the policy.
 - Every masked or denied column exists, and at least one column is left to show.
-- A row filter is one condition, with no subquery, no SQL comment and no invisible character.
-  YAML can join the lines of a filter, and then `--` switches off every condition after it. In
-  double quotes it turns the `\b` of a pattern into a backspace, and then the pattern matches
-  nothing.
+- A row filter is one condition, with no subquery and no SQL comment. YAML can join the lines
+  of a filter, and then `--` switches off every condition after it. In double quotes YAML also
+  makes a backspace of `\b` and a no-break space of `\_`. A pattern with such a character in it
+  matches nothing, so a filter may not hold one.
 - Every rule is run over its whole table, under the query time limit. A filter that parses but
   cannot run, such as one that compares a number with text, fails here and not in front of the
   agent. So does a table too big to count within the limit.
 - No table or view has a name that starts with `_with_`.
-- No stored function or type has the name of a built-in one. DuckDB finds the stored one first.
-  Some functions it calls by itself, such as the one behind the word `current_date`, and there
-  no check of a query could see which one it is.
+- No stored function or type has the name of a built-in one. DuckDB takes one from the schema
+  `main` before its own, and some functions it calls by itself, such as the one behind the word
+  `current_date`. No check of a query could see which of the two that was. In another schema
+  such a name is harmless, but layer 4 goes by the name alone and would refuse the built-in
+  function as well.
 
 ## What the decisions cost
 

@@ -89,7 +89,7 @@ def _columns(raw: object, where: str) -> dict[str, frozenset[str]]:
     by_action: dict[str, set[str]] = {action: set() for action in _ACTIONS}
     seen: set[str] = set()
     for column, action in _mapping(raw, f"{where}.columns").items():
-        name = str(column).lower()
+        name = fold(str(column))
         if action not in _ACTIONS:
             raise PolicyError(f"{where}.columns.{column}: unknown action {action!r}")
         if name in seen:
@@ -114,8 +114,8 @@ def _table(full_name: object, raw: object) -> TableRule:
         raise PolicyError(f"{where}.row_filter must be text")
     columns = _columns(entry.get("columns"), where)
     return TableRule(
-        schema=parts[0].lower(),
-        name=parts[1].lower(),
+        schema=fold(parts[0]),
+        name=fold(parts[1]),
         row_filter=row_filter,
         masked=columns["mask"],
         denied=columns["deny"],

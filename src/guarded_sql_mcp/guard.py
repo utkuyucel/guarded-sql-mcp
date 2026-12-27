@@ -59,7 +59,8 @@ _NOT_A_QUERY = (
 )
 # These fail on a NULL in a list, also in a row that the row filter has removed already.
 _FAIL_ON_HIDDEN_ROWS = (exp.CosineDistance, exp.Distance, exp.EuclideanDistance)
-_LINE_BREAKS = str.maketrans("\t\n\r", "   ")
+# What YAML makes of \b, \_ and the like in double quotes. A tab or a line break does no harm.
+_FROM_AN_ESCAPE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\xa0\u2028\u2029\ud800-\udfff]")
 
 
 def _depth(tree: exp.Query) -> int:
@@ -264,11 +265,12 @@ def _row_filter(rule: TableRule) -> exp.Expression | None:
     if rule.row_filter is None:
         return None
     where = f"row_filter of {rule.schema}.{rule.name}"
-    if not rule.row_filter.translate(_LINE_BREAKS).isprintable():
+    odd = _FROM_AN_ESCAPE.search(rule.row_filter)
+    if odd:
         # The filter would run, look right, and hide nothing.
         raise PolicyError(
-            f"{where} has an invisible character; in double quotes YAML makes one of \\b, for "
-            "example, so use single quotes"
+            f"{where} has the character {odd[0]!r}; in double quotes YAML makes such a character "
+            "of \\b, for example, so use single quotes"
         )
     hint = "a column named like a SQL word needs double quotes"
     try:
@@ -288,14 +290,14 @@ def _row_filter(rule: TableRule) -> exp.Expression | None:
 
 def _view(rule: TableRule, info: TableInfo) -> TableView:
     table_name = f"{rule.schema}.{rule.name}"
-    present = {name.lower() for name, _ in info.columns}
+    present = {fold(name) for name, _ in info.columns}
     unknown = sorted((rule.masked | rule.denied) - present)
     if unknown:
         raise PolicyError(f"{table_name} has no column {unknown[0]}")
-    shown = [(name, type_) for name, type_ in info.columns if name.lower() not in rule.denied]
+    shown = [(name, type_) for name, type_ in info.columns if fold(name) not in rule.denied]
     if not shown:
         raise PolicyError(f"{table_name} has no column left to show")
-    columns = tuple(_column(name, type_, name.lower() in rule.masked) for name, type_ in shown)
+    columns = tuple(_column(name, type_, fold(name) in rule.masked) for name, type_ in shown)
     table = exp.table_(info.name, db=info.schema, catalog=info.catalog, quoted=True)
     select = exp.select(*map(_projection, columns)).from_(table)
     condition = _row_filter(rule)
@@ -330,9 +332,13 @@ def _refuse_stray_tables(tree: exp.Query, placed: set[int]) -> None:
 
 
 def _is_several_columns(item: exp.Expression) -> bool:
-    # COLUMNS makes one item several. In a subquery it does not, and *COLUMNS is one list.
-    found = item.find_all(exp.Columns)
-    return any(c.parent_select is item.parent_select and not c.args.get("unpack") for c in found)
+    # COLUMNS makes one item several. In a subquery or a FILTER condition it does not, and
+    # *COLUMNS is one list.
+    return any(
+        found.find_ancestor(exp.Select, exp.Where) is item.parent_select
+        for found in item.find_all(exp.Columns)
+        if not found.args.get("unpack")
+    )
 
 
 def _named(item: exp.Expression) -> exp.Expression:
