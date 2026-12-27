@@ -13,6 +13,7 @@ from guarded_sql_mcp.audit import AuditLog
 from guarded_sql_mcp.errors import QueryFailed, Rejected
 from guarded_sql_mcp.gateway import Gateway
 from guarded_sql_mcp.policy import parse_policy
+from tests.harness import columns_of, rows_of
 
 LIMITS = {"max_rows": 100, "timeout_seconds": 1}
 
@@ -41,10 +42,10 @@ def open_pair(tmp_path):
 
 def _ask(gateway, sql):
     try:
-        result = gateway.query(sql)
+        answer = gateway.query(sql)
     except (Rejected, QueryFailed) as stopped:
         return str(stopped)
-    return result.columns, result.rows
+    return columns_of(answer), rows_of(answer)
 
 
 # An ENUM type is the list of its values. Whoever learns the type learns the values.
@@ -169,7 +170,7 @@ TOP_ID = "SELECT (SELECT max(id) FROM accounts)"
 def test_column_without_an_alias_is_named_after_the_agents_text(open_pair, sql, name):
     (gateway,) = open_pair(ACCOUNTS, LOW_RISK, ("none",))
 
-    assert gateway.query(sql).columns == (name,)
+    assert columns_of(gateway.query(sql)) == (name,)
 
 
 # DuckDB puts the SQL of a named window into the name of the column. The guard does not see that.
@@ -181,7 +182,8 @@ def test_column_with_a_subquery_in_its_window_needs_a_name(open_pair):
     (gateway,) = open_pair(ACCOUNTS, LOW_RISK, ("none",))
 
     assert _ask(gateway, f"SELECT sum(id) OVER w {NAMED_WINDOW}") == engine.NEEDS_A_NAME
-    assert gateway.query(f"SELECT sum(id) OVER w AS total {NAMED_WINDOW}").columns == ("total",)
+    named = gateway.query(f"SELECT sum(id) OVER w AS total {NAMED_WINDOW}")
+    assert columns_of(named) == ("total",)
 
 
 # DuckDB can quote a whole subquery in an error, and that holds the policy as well.
@@ -317,7 +319,7 @@ SEVERAL_THREADS = "SET threads = 4"
 
 
 def _groups_come_sorted(gateway) -> bool:
-    rows = gateway.query("SELECT id FROM orders GROUP BY id").rows
+    rows = rows_of(gateway.query("SELECT id FROM orders GROUP BY id"))
     assert len(rows) == 40
     return list(rows) == sorted(rows)
 

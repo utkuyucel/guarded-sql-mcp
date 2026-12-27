@@ -12,6 +12,7 @@ from guarded_sql_mcp.engine import Engine
 from guarded_sql_mcp.errors import PolicyError, QueryFailed, Rejected
 from guarded_sql_mcp.gateway import Gateway
 from guarded_sql_mcp.policy import load_policy, parse_policy
+from tests.harness import rows_of
 
 DEMO_POLICY = Path(__file__).parent.parent / "demo" / "policy.yml"
 LIMITS = {"max_rows": 100, "timeout_seconds": 1}
@@ -36,12 +37,12 @@ def _audit(tmp_path):
 
 
 def test_masked_column_reads_as_null_and_filtered_rows_are_gone(gateway):
-    result = gateway.query(
+    answer = gateway.query(
         "SELECT id, name, email FROM customers WHERE id IN (4, 5, 6) ORDER BY id"
     )
 
     # Customer 5 belongs to another tenant.
-    assert result.rows == ((4, "Customer 4", None), (6, "Customer 6", None))
+    assert rows_of(answer) == ((4, "Customer 4", None), (6, "Customer 6", None))
 
 
 def test_denied_column_does_not_exist_for_the_agent(gateway):
@@ -56,9 +57,9 @@ def test_row_position_of_the_real_table_is_not_exposed(gateway):
 
 
 def test_answer_over_the_row_limit_is_cut_and_marked(gateway):
-    result = gateway.query("SELECT id FROM orders ORDER BY id")
+    answer = gateway.query("SELECT id FROM orders ORDER BY id")
 
-    assert (len(result.rows), result.rows[-1], result.truncated) == (100, (100,), True)
+    assert (answer.row_count, rows_of(answer)[-1], answer.truncated) == (100, (100,), True)
 
 
 def test_list_tables_names_only_what_the_policy_allows(gateway):
@@ -190,7 +191,7 @@ def test_row_filter_picks_the_rows_it_picks_in_duckdb(tmp_path, row_filter):
 
     try:
         assert plain == [(1, "acme", "shop/acme", True)]
-        assert gateway.query("SELECT * FROM orders").rows == tuple(plain)
+        assert rows_of(gateway.query("SELECT * FROM orders")) == tuple(plain)
     finally:
         gateway.close()
 
@@ -207,8 +208,8 @@ def test_stored_macro_with_a_name_that_only_the_parser_knows_is_refused(db, tmp_
     try:
         with pytest.raises(Rejected, match="function safe_add is not available"):
             gateway.query(sql)
-        monkeypatch.setattr(gateway._engine, "_stored_functions", frozenset())
-        assert "FAKE-KEY" in str(gateway.query(sql).rows)
+        monkeypatch.setattr(gateway._layers._engine, "_stored_functions", frozenset())
+        assert "FAKE-KEY" in gateway.query(sql).text
     finally:
         gateway.close()
 
@@ -249,15 +250,22 @@ def test_without_that_check_a_word_reads_a_hidden_table(db, tmp_path, monkeypatc
     gateway = Gateway.open(db, load_policy(DEMO_POLICY), AuditLog(tmp_path / "audit.jsonl"))
 
     try:
-        assert "FAKE-KEY" in str(gateway.query(f"SELECT {word}").rows)
+        assert "FAKE-KEY" in gateway.query(f"SELECT {word}").text
     finally:
         gateway.close()
 
 
-def test_describe_table_takes_no_other_letter_for_the_one_in_the_name(gateway):
-    assert gateway.describe_table("ORDERS")["table"] == "main.orders"
-    with pytest.raises(Rejected):
-        gateway.describe_table("order\N{LATIN SMALL LETTER LONG S}")
+def test_describe_table_takes_no_other_letter_for_the_one_in_the_name(db, tmp_path):
+    policy = parse_policy({"limits": LIMITS, "tables": {"main.api_keys": {}}})
+    gateway = Gateway.open(db, policy, AuditLog(tmp_path / "audit.jsonl"))
+
+    try:
+        assert gateway.describe_table("API_KEYS")["table"] == "main.api_keys"
+        # Python's lower() turns this one into a k. DuckDB does not.
+        with pytest.raises(Rejected):
+            gateway.describe_table("api_\N{KELVIN SIGN}eys")
+    finally:
+        gateway.close()
 
 
 def test_list_and_describe_calls_are_written_to_the_audit_log(gateway, tmp_path):
@@ -282,7 +290,7 @@ def test_closed_gateway_can_be_opened_again_on_the_same_file(db, tmp_path):
 
     again = Gateway.open(db, load_policy(DEMO_POLICY), AuditLog(tmp_path / "audit.jsonl"))
     try:
-        assert again.query("SELECT count(*) FROM orders").rows == ((200,),)
+        assert rows_of(again.query("SELECT count(*) FROM orders")) == ((200,),)
     finally:
         again.close()
 

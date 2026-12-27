@@ -65,6 +65,12 @@ class QueryResult:
     truncated: bool
 
 
+def ran_too_long(limits: Limits, detail: str) -> QueryFailed:
+    seconds = limits.timeout_seconds
+    unit = "second" if seconds == 1 else "seconds"
+    return QueryFailed(f"the query ran longer than {seconds:g} {unit} and was stopped", detail)
+
+
 def _is_harmless(source: dict) -> bool:
     """True for a WITH name the guard gave out and for UNNEST. Neither reads anything stored."""
     if source["type"] == "TABLE_FUNCTION":
@@ -197,11 +203,7 @@ class Engine:
     def _failure(self, error: duckdb.Error) -> QueryFailed:
         detail = str(error)
         if isinstance(error, duckdb.InterruptException):
-            seconds = self._limits.timeout_seconds
-            unit = "second" if seconds == 1 else "seconds"
-            return QueryFailed(
-                f"the query ran longer than {seconds:g} {unit} and was stopped", detail
-            )
+            return ran_too_long(self._limits, detail)
         first_line = detail.splitlines()[0]
         if isinstance(error, _SAFE_TO_SHOW) and _QUOTED_SUBQUERY not in first_line:
             return QueryFailed(first_line, detail)

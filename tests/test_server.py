@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from mcp import Client, StdioServerParameters
 
+from guarded_sql_mcp import server
 from guarded_sql_mcp.audit import AuditLog
 from guarded_sql_mcp.demo import build_demo
 from guarded_sql_mcp.gateway import Gateway
@@ -182,6 +183,20 @@ def test_real_server_process_answers_and_refuses_over_stdio(db, tmp_path):
 def _start(*args: str) -> subprocess.CompletedProcess:
     command = [sys.executable, "-m", "guarded_sql_mcp.server", *args]
     return subprocess.run(command, capture_output=True, text=True, timeout=60, check=False)
+
+
+def test_ctrl_c_stops_the_start_with_one_line(db, tmp_path, monkeypatch):
+    def interrupted(*_):
+        raise KeyboardInterrupt
+
+    options = ["--db", str(db), "--policy", str(DEMO_POLICY), "--audit-log", str(tmp_path / "a")]
+    monkeypatch.setattr(sys, "argv", ["guarded-sql-mcp", *options])
+    monkeypatch.setattr(server, "StoppableLayers", interrupted)
+
+    with pytest.raises((SystemExit, KeyboardInterrupt)) as end:
+        server.main()
+
+    assert end.value.args == ("guarded-sql-mcp: KeyboardInterrupt",)
 
 
 def test_missing_database_file_stops_the_start_with_one_line(tmp_path):

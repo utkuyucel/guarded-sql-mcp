@@ -7,7 +7,7 @@ import pytest
 
 from guarded_sql_mcp.demo import build_demo
 from guarded_sql_mcp.engine import Engine, QueryResult
-from guarded_sql_mcp.errors import QueryFailed, Rejected
+from guarded_sql_mcp.errors import MAX_LENGTH, QueryFailed, Rejected
 from guarded_sql_mcp.guard import build_views
 from guarded_sql_mcp.policy import parse_policy
 
@@ -273,3 +273,14 @@ def test_unknown_column_error_keeps_only_its_first_line(engine, orders):
 
     assert str(failure.value) == 'Binder Error: Referenced column "nope" not found in FROM clause!'
     assert "Candidate bindings" in failure.value.detail
+
+
+def test_error_that_spells_out_a_large_type_is_cut(engine):
+    # Each of the 150 fields has the long name in its type, so a short query gets a long error.
+    fields = ", ".join(f"'c{n}': a" for n in range(150))
+    inner = f"SELECT {{'{'x' * 1000}': 1}} AS a"
+
+    with pytest.raises(QueryFailed, match="Binder Error: No function matches") as failure:
+        engine.run(f"SELECT upper(b) FROM (SELECT {{{fields}}} AS b FROM ({inner}))", NOTHING)
+
+    assert len(str(failure.value)) == len(failure.value.detail) == MAX_LENGTH

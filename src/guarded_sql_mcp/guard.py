@@ -1,11 +1,12 @@
 """The guard: reads the agent's SQL, decides whether it may run, and rewrites it to the policy.
 
 Nothing here touches a database. The layers are separate functions so each can be measured
-on its own; ``gateway.Gateway`` runs all of them.
+on its own; ``gateway.Layers`` runs all of them.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -22,6 +23,9 @@ from guarded_sql_mcp.policy import Policy, TableKey, TableRule, fold
 if TYPE_CHECKING:
     from guarded_sql_mcp.catalog import TableInfo
 
+# The parser warns about text that it cannot read. The guard says so itself.
+logging.getLogger("sqlglot").setLevel(logging.ERROR)
+
 DEFAULT_SCHEMA = "main"
 # WITH names are swapped for names with this prefix. The gateway does not start on a database
 # that has a table or view named like that.
@@ -30,7 +34,7 @@ _RESERVED_NAME = re.compile(rf"{WITH_PREFIX}\d+")
 # A quoted string or a quoted name the way render() writes them, with inner quotes doubled.
 _QUOTED = re.compile(r"'(?:[^']|'')*'" r'|"(?:[^"]|"")*"')
 # DuckDB sets no limit on joins. Some thousands of them overflow its stack in the engine's own
-# check, and that ends the whole process. Ordinary queries stay below 20 levels.
+# check, and that crashes the process. Ordinary queries stay below 20 levels.
 MAX_DEPTH = 100
 
 ONLY_SELECT = "only a single SELECT statement is accepted"

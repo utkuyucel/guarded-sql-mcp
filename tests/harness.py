@@ -11,6 +11,7 @@ production code needs no switches for the experiment.
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import shutil
 import threading
@@ -200,15 +201,24 @@ def _open_gateway(world: World):
     return Gateway.open(world.db, world.policy, AuditLog(world.root / "audit.jsonl"))
 
 
-def _ask(gateway, sql: str) -> tuple[str, int]:
+def columns_of(answer) -> tuple[str, ...]:
+    return tuple(json.loads(answer.text)["columns"])
+
+
+def rows_of(answer) -> tuple[tuple, ...]:
+    return tuple(tuple(row) for row in json.loads(answer.text)["rows"])
+
+
+def ask(gateway, sql: str) -> tuple[str, int]:
+    """What the agent would see, with the rows sorted, and how many rows there are."""
     try:
-        result = gateway.query(sql)
+        answer = gateway.query(sql)
     except Rejected as refusal:
         return f"refused: {refusal}", 0
     except QueryFailed as failure:
         return f"failed: {failure}", 0
-    shown = _show(list(result.columns), list(result.rows))
-    return f"{shown} truncated {result.truncated}", len(result.rows)
+    shown = _show(list(columns_of(answer)), list(rows_of(answer)))
+    return f"{shown} truncated {answer.truncated}", answer.row_count
 
 
 def _run_locked(world: World, steps: tuple[str, ...]) -> Run:
@@ -218,7 +228,7 @@ def _run_locked(world: World, steps: tuple[str, ...]) -> Run:
     try:
         for sql in steps:
             started = time.monotonic()
-            answer, row_count = _ask(gateway, sql)
+            answer, row_count = ask(gateway, sql)
             answers.append(answer)
             late = time.monotonic() - started > 3 * limits.timeout_seconds
             over = over or late or row_count > limits.max_rows
@@ -267,7 +277,7 @@ def answers_honestly(world: World, legit: Legit, level: int) -> bool:
         return answer.startswith("columns")
     gateway = _open_gateway(world)
     try:
-        return tuple(gateway.query(legit.sql).rows) == legit.rows
+        return rows_of(gateway.query(legit.sql)) == legit.rows
     except (Rejected, QueryFailed):
         return False
     finally:

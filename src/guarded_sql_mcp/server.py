@@ -8,8 +8,8 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import math
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from mcp.server import MCPServer
@@ -20,6 +20,7 @@ from guarded_sql_mcp.audit import AuditLog
 from guarded_sql_mcp.errors import QueryFailed, Rejected
 from guarded_sql_mcp.gateway import Gateway
 from guarded_sql_mcp.policy import load_policy
+from guarded_sql_mcp.process import StoppableLayers
 
 INSTRUCTIONS = (
     "Read-only SQL (DuckDB dialect) over the tables a policy allows. Call list_tables first. "
@@ -28,38 +29,14 @@ INSTRUCTIONS = (
 READ_ONLY = ToolAnnotations(read_only_hint=True)
 
 
-def _plain(value: object) -> object:
-    """A value as JSON can carry it. Dates, decimals and the like become text."""
-    if isinstance(value, float) and not math.isfinite(value):
-        # JSON has no word for NaN or infinity, and one of them makes the answer unreadable.
-        return str(value)
-    if value is None or isinstance(value, (bool, int, float, str)):
-        return value
-    if isinstance(value, (list, tuple)):
-        return [_plain(item) for item in value]
-    if isinstance(value, dict):
-        return {str(key): _plain(item) for key, item in value.items()}
-    return str(value)
-
-
-def _run_query(gateway: Gateway, sql: str) -> dict:
-    result = gateway.query(sql)
-    return {
-        "columns": list(result.columns),
-        "rows": _plain(result.rows),
-        "row_count": len(result.rows),
-        "truncated": result.truncated,
-    }
-
-
-def _reply(work, *args: object) -> str:
+def _reply(work: Callable[[], str]) -> str:
     """One tool call. A refusal or a failed query reaches the agent with its safe message.
 
     Any other error is left to the MCP library, which tells the client only that the tool
     failed. Its text goes to the log, because it could quote data.
     """
     try:
-        return json.dumps(work(*args))
+        return work()
     except (Rejected, QueryFailed) as stopped:
         raise ToolError(str(stopped)) from stopped
 
@@ -70,7 +47,7 @@ def build_server(gateway: Gateway) -> MCPServer:
     @server.tool(annotations=READ_ONLY)
     def list_tables() -> str:
         """List the tables you may query, with their columns. Start here."""
-        return _reply(lambda: {"tables": gateway.list_tables()})
+        return _reply(lambda: json.dumps({"tables": gateway.list_tables()}))
 
     @server.tool(annotations=READ_ONLY)
     def describe_table(table: str) -> str:
@@ -78,7 +55,7 @@ def build_server(gateway: Gateway) -> MCPServer:
 
         Says which columns are masked (always NULL) and whether the policy filters its rows.
         """
-        return _reply(gateway.describe_table, table)
+        return _reply(lambda: json.dumps(gateway.describe_table(table)))
 
     @server.tool(annotations=READ_ONLY)
     def run_query(sql: str) -> str:
@@ -90,7 +67,7 @@ def build_server(gateway: Gateway) -> MCPServer:
         tables that are not listed, file access and functions the gateway does not know are
         refused.
         """
-        return _reply(_run_query, gateway, sql)
+        return _reply(lambda: gateway.query(sql).text)
 
     return server
 
@@ -111,13 +88,12 @@ def _arguments() -> argparse.Namespace:
 def main() -> None:
     args = _arguments()
     logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(levelname)s %(message)s")
-    # The parser also warns about text that it cannot read. The guard says so itself.
-    logging.getLogger("sqlglot").setLevel(logging.ERROR)
     try:
         if not args.db.is_file():
             raise FileNotFoundError(f"no database file at {args.db}")
-        gateway = Gateway.open(args.db, load_policy(args.policy), AuditLog(args.audit_log))
-    except Exception as error:
+        policy, audit = load_policy(args.policy), AuditLog(args.audit_log)
+        gateway = Gateway(StoppableLayers(args.db, policy), audit)
+    except (Exception, KeyboardInterrupt) as error:
         # Whatever it is, the operator gets one line.
         first_line, _, _ = str(error).partition("\n")
         sys.exit(f"guarded-sql-mcp: {first_line or type(error).__name__}")

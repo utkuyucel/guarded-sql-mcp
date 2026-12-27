@@ -60,7 +60,7 @@ The text is parsed with sqlglot. It must be exactly one statement, and that stat
 be a plain query: no DDL or DML node anywhere in the tree, no `SELECT ... INTO`, no
 DESCRIBE, SUMMARIZE, SHOW or PIVOT, no parameters. It may be 100 levels deep, and each join
 counts as one. DuckDB sets no limit on joins, and some thousands of them overflow its stack
-and end the process.
+and crash the process it runs in.
 
 The engine is never sent the agent's text. The tree is written out again as SQL, without
 comments and with every name in quotes. The guard then reads that text once more and goes on
@@ -163,8 +163,8 @@ Then, for every query:
   knows `safe_add` from another database, for example, so a macro stored under that name looks
   harmless to the guard and is stopped here.
 - **Limits.** One row more than the limit is fetched, to know whether the answer was cut. A
-  timer interrupts the query at the time limit. DuckDB does not react to it while it still
-  plans the query, and the guard's own work is not timed at all.
+  timer interrupts the query at the time limit. Some queries do not react to it, and the
+  guard's own work is not part of it. The second process is there for both.
 - **Errors.** `Conversion Error: Could not convert string 'Customer 1' to INT32` quotes a
   value, and whether such an error fires at all can depend on a hidden row. So an error
   raised while the query runs reaches the agent as its type only. The first line of a
@@ -172,10 +172,43 @@ Then, for every query:
   quotes a whole subquery: that text holds the policy. The later lines, which can list column
   names, stay in the log.
 
-## Four findings
+## The second process
 
-The first two came from running the list. The other two came from a second round of attacks,
-on a guard that already stopped everything on the list.
+The layers do not run in the server itself. It starts a second process, sends it one query at a
+time and waits for the answer. A query has the time limit and one second more to stop by itself.
+After that the server ends the process, whatever it is doing, and the next query gets a new one.
+The fifth finding is the reason.
+
+- **Same answers.** `tests/test_process.py` sends every attack and every honest query through the
+  layers in one process and in two, and compares the answers and the audit log. The harness has
+  them in one, because it takes them apart.
+- **Same checks.** A new process opens the database and makes every check of the start again. The
+  next query waits for that. If the database cannot be opened any more, the agent is told so, and
+  the query after that tries again.
+- **A crash stays in there.** If DuckDB crashes or the system ends the process, the agent is told
+  that its query failed, and the next one gets a new process.
+- **Nothing stays behind.** One thread of the second process does the work, and another one listens
+  to the server. When the server is gone, also in the middle of a query or of the start, that thread
+  ends the process at once. A long step inside Python can keep it waiting. For that case the system
+  is asked before each query to end the process one second later than the server would have.
+- **The answer is part of the query.** Writing a large answer out as text can take longer than the
+  query itself. So that happens in the second process too, and the server only passes the text on.
+  An answer of more than 10 MB of text is refused. A letter like `é` counts six times there, because
+  JSON writes it as `\u00e9`.
+- **An error of the engine is cut and not refused.** Its text can quote the policy. If its size
+  decided what the agent is told, the agent could find out how long a rule is. So what the agent is
+  told and what the log gets both end after 100,000 characters. They need an end, because DuckDB
+  spells out whole types: a query of 6,000 characters got an error of 8 million.
+- **No module from the current folder.** Python looks there first when it starts a module with
+  `-m`. A file named `duckdb.py` would run in place of the real one, so the second process starts
+  without that folder.
+
+It is not a sandbox. The second process has the same rights as the server.
+
+## Five findings
+
+The first two came from running the list. The other three came from later rounds of attacks, on a
+guard that already stopped everything on the list.
 
 ### Statistics behind the filter
 
@@ -257,10 +290,28 @@ None of these selects anything hidden, and each showed something:
 
 `tests/test_side_channels.py` asks for each of them, and again with each rule switched off.
 
+### A query that does not react to the time limit
+
+`SELECT 1 AS a, a + a AS b, b + b AS c` is allowed, and it should be. Each column is the one before
+it, twice, and DuckDB writes all of that out while it plans the query. The timer has no effect until
+the plan is done. The guard has the same problem on a smaller scale: a list of 100,000 columns keeps
+it busy for more than two seconds.
+
+A rule about the text would not close this, because the next slow query looks different. What always
+works is to end the process, so there is a second one that can be ended. With the limit at one
+second:
+
+| Columns | Layers in one process | Layers in a second process |
+|---|---|---|
+| 17 | stopped after 1.4 seconds | stopped after 1.4 seconds |
+| 18 | after 2.8 | after 2.0 |
+| 19 | after 5.6 | after 2.0 |
+| 26 | not waited for | after 2.0 |
+
 ## Checks at start
 
 The server does not start on a policy that does not fit the database. A policy that fails
-on the first real query is a policy nobody tested.
+on the first real query is a policy nobody tested. Every new process makes the same checks.
 
 - The policy file has no unknown keys, no key, table, column or `<<` twice, and no rule that is
   left empty. YAML would drop one of the two without a word. A name that it does not read as
@@ -297,6 +348,8 @@ on the first real query is a policy nobody tested.
 | No statistics in the plan | Groups come back unsorted more often, so ORDER BY matters |
 | FROM takes four kinds of source | `range()` and `generate_series()` as tables, joins in parentheses, PIVOT |
 | Sample clauses are refused | `TABLESAMPLE` and `USING SAMPLE` |
+| The layers run in a second process | About 0.1 milliseconds per query and 80 MB of memory. Queries run one after the other, and after one that had to be ended with its process the next one waits for a new process |
+| An answer has at most 10 MB of text | A longer text or list has to be cut in the query |
 | No views in the policy | The operator lists base tables and writes the rule in the policy |
 | WITH names are renamed | One may not be the name of a policy table. Some error messages, such as the one for a name given twice, show `_with_1` in its place |
 | Run-time error text is hidden | Less help when a cast or a division fails |
@@ -315,9 +368,11 @@ One JSON line per request, appended:
 {"ts": "...", "tool": "run_query", "sql": "SELECT CAST(name AS INTEGER) FROM customers", "outcome": "failed", "reason": "the query failed while running (ConversionException)", "detail": "Conversion Error: Could not convert string 'Customer 1' to INT32 ..."}
 ```
 
-`reason` is what the agent was told. `detail` is what the engine said, and as the third
-line shows, it can hold data. The log belongs behind the same access as the database. An error
-nobody planned for is logged as `failed` too, and the agent gets its type.
+`reason` is what the agent was told. `detail` is what the engine said, up to 100,000 characters,
+and as the third line shows, it can hold data. The log belongs behind the same access as the
+database. An error nobody planned for is logged as `failed` too, and the agent gets its type. The
+server writes the log and not the second process, so a query that was ended with its process has
+its line as well.
 
 ## What is not here
 

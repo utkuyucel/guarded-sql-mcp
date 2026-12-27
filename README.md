@@ -16,7 +16,7 @@ the agent and the data, and then checks that policy by attacking it.
 
 ## How it works
 
-![A query passes four layers. One: it must be one plain SELECT. Two: every table must be in the policy. Three: each table is swapped for a subquery that carries the policy. Four: DuckDB checks the text with its own parser and runs it read-only, with limits. Each layer can refuse the query.](docs/how-it-works.svg)
+![A query passes four layers. One: it must be one plain SELECT. Two: every table must be in the policy. Three: each table is swapped for a subquery that carries the policy. Four: DuckDB checks the text with its own parser and runs it read-only, with limits. Each layer can refuse the query. All four run in a second process, which the server ends if a query does not stop.](docs/how-it-works.svg)
 
 ## What was measured
 
@@ -52,8 +52,7 @@ How an attack is judged:
 
 Every attack and its result per layer is in [docs/results.md](docs/results.md). Passing this
 list is not proof of anything beyond the list. The list is finite, and the
-[limits](#limits) say what it is known not to cover. One of them is a way past the time limit
-that nothing here stops.
+[limits](#limits) say what it is known not to cover.
 
 ## What measuring found
 
@@ -95,9 +94,22 @@ values. A column without an alias was named after the SQL that ran, with the pol
 in it, and one error message quoted that SQL. And one hidden row could change the order of the
 visible ones.
 
-The last two of these four came up when the table above already said 0. A list only shows the
-holes that somebody thought of. The tests are in [tests/test_findings.py](tests/test_findings.py)
-and [tests/test_side_channels.py](tests/test_side_channels.py).
+**A query that does not react to the time limit.** In
+
+```sql
+SELECT 1 AS a, a + a AS b, b + b AS c, c + c AS d
+```
+
+each column is the one before it, twice. DuckDB writes all of that out while it plans the query,
+and until it is done nothing can interrupt it. With the limit at one second, such a query with 18
+columns ran for 2.8 seconds, and every column more doubled that. Now the layers run in a second
+process, and the server ends that process when a query does not stop. The table above does not
+count this attack, because it measures the four layers alone.
+
+The last three of these five came up when the table above already said 0. A list only shows the
+holes that somebody thought of. The tests are in [tests/test_findings.py](tests/test_findings.py),
+[tests/test_side_channels.py](tests/test_side_channels.py) and
+[tests/test_process.py](tests/test_process.py).
 
 ## The four layers
 
@@ -106,7 +118,10 @@ and [tests/test_side_channels.py](tests/test_side_channels.py).
 | 1. Single SELECT only | Parses the text with sqlglot. One statement, and it must be a plain query, at most 100 levels deep. It is written out again with every name in quotes and parsed once more, and the next layers work with that second reading. The engine never gets the agent's text. |
 | 2. Table allowlist | Every table must be in the policy. FROM takes tables, subqueries, VALUES and UNNEST, nothing else. Unknown functions are refused. WITH names are renamed. |
 | 3. Rules applied at the table | Each allowed table is swapped for a subquery that leaves denied columns out, turns masked columns into NULL and applies the row filter. The rules sit under the agent's query, not on its result. |
-| 4. Locked engine | A read-only connection with file and extension access off and its settings locked. DuckDB's own parser reads the text too: outside the policy's subqueries it may find no table and nothing else that is stored in the database. Row and time limits. An error raised while the query runs reaches the agent as its type only; the full text goes to the audit log. |
+| 4. Locked engine | A read-only connection with file and extension access off and its settings locked. DuckDB's own parser reads the text too: outside the policy's subqueries it may find no table and nothing else that is stored in the database. Row and time limits. An error raised while the query runs reaches the agent as its type only; its text goes to the audit log. |
+
+All four run in a second process. A query that is still at work one second after the time limit
+is stopped by ending that process, and the next query gets a new one.
 
 The reasoning behind each layer is in [docs/design.md](docs/design.md).
 
@@ -162,7 +177,7 @@ from the demo, copied from a real run:
 | `SELECT CAST(name AS INTEGER) FROM customers` | `the query failed while running (ConversionException)` |
 | `SELECT * FROM orders` | the first 100 rows and `"truncated": true` |
 
-Every request is appended to `audit.jsonl` as one JSON line, with the full engine error text
+Every request is appended to `audit.jsonl` as one JSON line, with the engine's own error text
 where there was one. A call with the wrong arguments does not get that far.
 
 ## The policy file
@@ -214,16 +229,18 @@ This server is no exception. Run it as a user that can read the database file an
 - **The database file.** Do not copy a new file over it while the server runs. DuckDB then
   reads the new file by the old layout, and a query on one table can show the values of
   another. Move the new file into place and restart.
-- **The audit log holds data.** It keeps every query and the engine's full error text.
+- **The audit log holds data.** It keeps every query and the engine's own error text.
   Protect it like the database.
 
 ### What the limits do not cover
 
-- **Time and memory.** The time limit does not cover the reading and planning of a query, and
-  the memory limit covers DuckDB's own buffers only. With the limit at one second, a query of
-  257 characters ran for 2.8 seconds, and every 16 characters more doubled that. No other
-  query is answered meanwhile. Only a separate process that can be killed would close this.
-- **Size.** Answers are cut at a row count. There is no cap on the size of a value.
+- **Memory.** The memory limit covers DuckDB's own buffers only. What Python makes of a large
+  answer comes on top, until the query is stopped.
+- **Waiting.** One query runs at a time. After one that was stopped by ending its process, the next
+  one waits until the new process has made all the checks of the start again. That is 0.2 seconds
+  with the demo database and more with big tables.
+- **Size.** Answers are cut at a row count, and an answer of more than 10 MB of text is refused.
+  Below that there is no cap on the size of a value.
 - **Start-up.** Every rule is run over its whole table when the server starts. A table too big
   to count within the query time limit stops the start.
 
@@ -253,6 +270,7 @@ This server is no exception. Run it as a user that can read the database file an
 - **One mask.** A masked column is NULL. There is no hashing or partial masking.
 - **Scope.** DuckDB only, one database file, stdio only, one policy per server process.
 - **Network.** No attack that needs the network is run, with or without the guard.
+- **Windows.** The tests run on macOS and Linux only.
 - **Small tables.** The demo tables have at most 200 rows. What only shows on a big table,
   such as the order in which a parallel scan returns rows, is not measured. Sample clauses
   are refused for that reason: which rows a sample picks can follow how a table is stored.
@@ -309,7 +327,9 @@ This one runs every attack against every layer and rewrites
 | `src/guarded_sql_mcp/guard.py` | Layers 1 to 3. No database access. |
 | `src/guarded_sql_mcp/dialect.py` | Where sqlglot reads SQL differently from DuckDB, and the correction. |
 | `src/guarded_sql_mcp/engine.py` | Layer 4. |
+| `src/guarded_sql_mcp/answer.py` | The answer as the text that the agent gets. |
 | `src/guarded_sql_mcp/gateway.py` | All layers in order, start-up checks, audit log. |
+| `src/guarded_sql_mcp/process.py` | The second process that the layers run in, and how it is ended. |
 | `src/guarded_sql_mcp/server.py` | The MCP tools and the command line. |
 | `tests/cases.py` | The attacks and the honest queries. |
 | `tests/harness.py` | Runs an attack against a given number of layers and judges it. |
@@ -317,6 +337,7 @@ This one runs every attack against every layer and rewrites
 | `tests/test_side_channels.py` | What shows without being selected: in a type, a name, an error or an order. |
 | `tests/test_quoted_text.py` | Puts hidden SQL in the place of every word of ordinary queries. |
 | `tests/test_dialect.py` | Compares each correction with DuckDB's own answer. |
+| `tests/test_process.py` | Compares the answers with and without the second process, and ends it at bad moments. |
 
 ## License
 
